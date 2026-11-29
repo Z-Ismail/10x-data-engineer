@@ -11,6 +11,7 @@ from test_spec import CONTRACT, ORDERS, VISITS
 from tenx.adapters.duckdb import DuckDBProfiler
 from tenx.contract import ContractError
 from tenx.counting import count_kept
+from tenx.gate import GIB
 from tenx.ports import COUNT_KEPT, KeptRows, PlatformError
 
 
@@ -102,6 +103,20 @@ class CountTest(CountCase):
         rule = "(SELECT count(*) FROM range(100000000000) a, range(100000000000) b) > 0"
         with self.assertRaisesRegex(ContractError, "did not finish within 2 seconds"):
             count_kept(self.with_rule(rule), self.raw, self.work, timeout=2)
+
+    def test_a_rule_that_fails_after_seconds_is_refused_by_name(self):
+        # DuckDB draws a progress bar on a query that runs for more than two
+        # seconds, and one that fails leaves it unfinished on the line the
+        # answer is printed on.
+        rule = (
+            "(SELECT CASE WHEN count(*) > 0 THEN error('stopped late') END"
+            " FROM (SELECT DISTINCT (random() * 1e12)::BIGINT FROM range(40000000))) IS NULL"
+        )
+        with self.assertRaisesRegex(
+            ContractError,
+            r"^model stg_shop__orders: could not count the rows of shop\.orders: .*stopped late$",
+        ):
+            count_kept(self.with_rule(rule), self.raw, self.work, memory=2 * GIB)
 
     def test_a_source_with_no_raw_file_is_refused(self):
         (self.raw / "shop" / "visits.csv").unlink()

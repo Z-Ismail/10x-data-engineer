@@ -11,7 +11,9 @@ that takes longer than the time limit stops the process and everything it
 started. The process and everything it starts can use only so much private
 memory, as a gate build can (``tenx.gate.limited``), and DuckDB is told a
 quarter of that and cannot be told more, so a rule that takes memory without
-end is refused rather than taking the computer's memory.
+end is refused rather than taking the computer's memory. What DuckDB writes
+to disk past its share is limited as in a gate build (``tenx.gate.spill_limit``)
+and cannot be raised either.
 
 The counts are made the way the gate makes them (``tenx.gate.expected_rows``):
 a row matched by two rules is charged to the first, and exact copies are
@@ -36,6 +38,7 @@ from tenx.gate import (
     limited,
     parse_declaration,
     source_files,
+    spill_limit,
 )
 from tenx.ports import KeptRows
 from tenx.profile import relation
@@ -53,7 +56,10 @@ job = json.load(sys.stdin)
 con = duckdb.connect()
 con.execute("SET allowed_directories = ?", [[job["raw"]]])
 con.execute("SET memory_limit = ?", [job["duckdb_memory"]])
+con.execute("SET max_temp_directory_size = ?", [job["duckdb_spill"]])
 con.execute("SET enable_external_access = false")
+# DuckDB draws a progress bar on stderr, which is read with the answer.
+con.execute("SET enable_progress_bar = false")
 con.execute("SET lock_configuration = true")
 counts = {}
 for label, query in job["queries"]:
@@ -134,7 +140,8 @@ def count_kept(
     """For each model, its source rows, what each rule removes and what is kept.
 
     The counting process can use at most ``memory`` bytes of private memory
-    (by default as much as a gate build), and DuckDB a quarter of that.
+    (by default as much as a gate build), and DuckDB a quarter of that,
+    writing at most ``spill_limit`` bytes of its work to disk in workdir.
     """
     memory = build_memory() if memory is None else memory
     raw = Path(raw).resolve()
@@ -163,6 +170,7 @@ def count_kept(
             "raw": f"{raw}/",
             "queries": queries,
             "duckdb_memory": f"{memory // DUCKDB_SHARE // 2**20}MiB",
+            "duckdb_spill": f"{spill_limit(memory, workdir) // 2**10}KiB",
         }
     )
     code, output = _run(command, job, workdir, timeout, environment(sandbox))

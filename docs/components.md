@@ -174,7 +174,10 @@ computer's memory as private memory, and never less than 4 GiB
 (`--build-memory GIB` changes this); an allocation past that fails inside the build, so the model fails
 and with it the `build` check. DuckDB's own memory limit is set to a quarter
 of that in the profile the gate writes, so a large query writes part of its
-work to disk rather than failing. Graph runs use the default.
+work to disk rather than failing, and what it writes there is capped at the
+build's memory limit and at half the free space on the work folder's disk
+(`max_temp_directory_size`); a query that spills past it fails the build.
+Graph runs use the default.
 
 What to expect is declared in a JSON file that is kept outside the dbt
 project, so the checks cannot be edited by whoever writes the models:
@@ -945,8 +948,8 @@ names must exist, a staging model takes columns only from its own table,
 and a rule may name no table; a money column written with its own table in
 front is kept by its name),
 then counts each rule on the raw files, in a separate process in the
-sandbox with no network and with as much memory as a gate build (see
-[security](security.md)); a rule that takes more fails the count. A checked and counted contract is
+sandbox with no network and with as much memory and spill space as a gate
+build (see [security](security.md)); a rule that takes more fails the count. A checked and counted contract is
 kept as `architect/attempt-<n>/contract.json`, with what each model keeps
 of its source in `counts.json`, and written out as `SPEC.md`,
 which every engineer attempt finds in its folder; the engineer is asked to

@@ -6,6 +6,13 @@ Notable changes to this project.
 
 ### Security
 
+- DuckDB writes at most as much to disk past its memory share as the
+  memory limit allows (half the computer's memory, at least 4 GiB, or
+  `--build-memory`), and never more than half the free space on the work
+  folder's disk, in the gate's builds and when counting a contract's rules.
+  Its own default was 90% of the free space, so one query could fill the
+  disk; now it fails the build or the count. A model in a gate build can
+  still raise the setting; a contract's rule cannot.
 - The process that counts a contract's rules on the raw files, and every
   process it starts, can use at most as much memory as a gate build (half
   the computer's memory, at least 4 GiB). A rule an agent wrote could take
@@ -334,6 +341,10 @@ Notable changes to this project.
 
 ### Fixed
 
+- A contract rule that failed after more than two seconds of counting is
+  refused with the model's name and DuckDB's error again; DuckDB's progress
+  bar had been printed on the same line as the answer, which then could not
+  be read.
 - A built wheel now contains `tenx.adapters` and `tenx.backends`; only
   editable installs had them.
 - Agents in the sandbox can run shell commands when the runner is started

@@ -1,0 +1,175 @@
+"""Tests for the limit on what DuckDB writes to disk in a gate build and a count.
+
+Past its memory limit DuckDB writes its work to disk, by default up to 90%
+of the free space there, so one query in a project's model or in a
+contract's rule could fill the computer's disk. Each build and each count
+tells DuckDB to write at most as much as the memory limit, and never more
+than half the free space on the work folder's disk.
+
+The sandboxed tests are skipped where bubblewrap cannot run, unless
+TENX_REQUIRE_SANDBOX is set, as it is in CI; then they fail instead.
+"""
+
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_counting import CountCase
+from test_gate_memory import needs_sandbox
+
+from demo.generate import generate
+from tenx.contract import ContractError
+from tenx.counting import count_kept
+from tenx.gate import GIB, build_project, spill_limit
+from tenx.ports import KeptRows
+from tenx.sandbox import default_sandbox
+
+FIXTURES = Path(__file__).parent / "fixtures"
+PROJECT = FIXTURES / "demo_project"
+MIB = 2**20
+# Finding 40 million distinct random numbers needs more than the 512 MiB
+# DuckDB is given under a 2 GiB build limit, so DuckDB writes part of it to
+# disk, far more than 64 MiB.
+SPILLING_MODEL = (
+    "select count(*) as n from (select distinct (random() * 1e12)::bigint from range(40000000))"
+)
+
+
+def free_disk(free: int):
+    """Every disk reporting ``free`` bytes free to this process, whichever call reads it."""
+    real = os.statvfs
+
+    def statvfs(path):
+        found = real(path)
+        blocks = free // found.f_frsize
+        fields = list(found)
+        # f_bfree and f_bavail; f_frsize stays the disk's own.
+        fields[3], fields[4] = blocks, blocks
+        return os.statvfs_result(fields)
+
+    return mock.patch.object(os, "statvfs", statvfs)
+
+
+class SpillLimitTest(unittest.TestCase):
+    def test_the_memory_limit_when_the_disk_has_room(self):
+        with free_disk(100 * GIB):
+            self.assertEqual(spill_limit(4 * GIB, Path(".")), 4 * GIB)
+
+    def test_half_the_free_space_when_the_disk_is_short(self):
+        with free_disk(3 * GIB):
+            self.assertEqual(spill_limit(4 * GIB, Path(".")), 3 * GIB // 2)
+
+    def test_exactly_twice_the_memory_free_gives_the_memory(self):
+        with free_disk(8 * GIB):
+            self.assertEqual(spill_limit(4 * GIB, Path(".")), 4 * GIB)
+
+    def test_nothing_when_the_disk_is_full(self):
+        with free_disk(0):
+            self.assertEqual(spill_limit(4 * GIB, Path(".")), 0)
+
+    def test_the_free_space_is_read_from_the_folder_given(self):
+        with tempfile.TemporaryDirectory() as folder:
+            free = shutil.disk_usage(folder).free
+            self.assertLessEqual(spill_limit(10**15, Path(folder)), free // 2)
+            self.assertGreater(spill_limit(10**15, Path(folder)), (free // 2) * 9 // 10)
+
+
+class BuildCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.project = self.root / "project"
+        shutil.copytree(PROJECT, self.project)
+        self.raw = self.root / "data"
+        generate(11, 20, self.raw, self.root / "answers")
+        (self.project / "models" / "spilling.sql").write_text(SPILLING_MODEL, encoding="utf-8")
+
+    def build(self, sandbox=None):
+        return build_project(
+            self.project, self.raw, self.root / "work", sandbox=sandbox, memory=2 * GIB
+        )
+
+    def assert_spill_refused(self, code, run_results, output):
+        self.assertEqual(code, 1, output[-2000:])
+        nodes = {node["unique_id"]: node for node in run_results["results"]}
+        self.assertEqual(nodes["model.demo.spilling"]["status"], "error")
+        self.assertIn("max_temp_directory_size", nodes["model.demo.spilling"]["message"])
+
+
+class RealBuildTest(BuildCase):
+    """Real dbt builds, outside the sandbox."""
+
+    def test_duckdb_is_told_the_limit(self):
+        with free_disk(100 * GIB):
+            code, _, output = self.build()
+        self.assertEqual(code, 0, output[-2000:])
+        profile = (self.root / "work" / "profiles" / "profiles.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "        memory_limit: '512MiB'\n        max_temp_directory_size: '2097152KiB'\n",
+            profile,
+        )
+
+    def test_a_query_that_spills_past_the_limit_fails_its_build(self):
+        # 128 MiB free: DuckDB may write 64 MiB, far less than the model needs.
+        with free_disk(128 * MIB):
+            self.assert_spill_refused(*self.build())
+
+    def test_a_query_that_spills_within_the_limit_builds(self):
+        code, run_results, output = self.build()
+        self.assertEqual(code, 0, output[-2000:])
+        statuses = {node["unique_id"]: node["status"] for node in run_results["results"]}
+        self.assertEqual(statuses["model.demo.spilling"], "success")
+
+
+@needs_sandbox
+class SandboxedBuildTest(BuildCase):
+    def test_in_the_sandbox_a_query_that_spills_past_the_limit_fails(self):
+        with free_disk(128 * MIB):
+            self.assert_spill_refused(*self.build(default_sandbox()))
+
+
+# The same work as a contract's rule.
+SPILLING_RULE = f"(SELECT n FROM ({SPILLING_MODEL})) > 0"
+REFUSED = (
+    r"(?s)^model stg_shop__orders: could not count the rows of shop\.orders: "
+    r"Out of Memory Error.*max_temp_directory_size"
+)
+
+
+class CountTest(CountCase):
+    """Counts outside the sandbox."""
+
+    def test_duckdb_counts_with_the_limit(self):
+        # A rule that holds only when DuckDB was told the limit leaves out every order.
+        rule = "current_setting('max_temp_directory_size') = '64.0 MiB'"
+        with free_disk(128 * MIB):
+            counts = count_kept(self.with_rule(rule), self.raw, self.work, memory=GIB)
+        self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 4),), 0))
+        with free_disk(100 * GIB):
+            counts = count_kept(self.with_rule(rule), self.raw, self.work, memory=GIB)
+        self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 0),), 4))
+
+    def test_a_rule_that_spills_past_the_limit_is_refused(self):
+        with free_disk(128 * MIB), self.assertRaisesRegex(ContractError, REFUSED):
+            count_kept(self.with_rule(SPILLING_RULE), self.raw, self.work, memory=2 * GIB)
+
+
+@needs_sandbox
+class SandboxedCountTest(CountCase):
+    def test_in_the_sandbox_a_rule_that_spills_past_the_limit_is_refused(self):
+        with free_disk(128 * MIB), self.assertRaisesRegex(ContractError, REFUSED):
+            count_kept(
+                self.with_rule(SPILLING_RULE),
+                self.raw,
+                self.work,
+                default_sandbox(),
+                memory=2 * GIB,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
