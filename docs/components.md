@@ -152,10 +152,32 @@ declaration, the expected rows or (for the second build) the first build's
 database. It is given only a short list of your environment variables
 (`PATH`, `HOME`, locale and a few more), so a model cannot read a secret in
 your environment through `env_var`. It has no network and sees none of the
-system's sockets, and dbt does not load a `.env` file for it (sandboxed or
-not). Where no sandbox can be set up the command refuses to build, with
-exit status 2; `--unisolated` builds without one, for a project you trust,
+system's sockets, on x86_64 and aarch64 cannot open a Unix socket (so a dbt
+Python model cannot reach a socket file in a folder it is shown), and dbt
+does not load a `.env` file for it (sandboxed or not). The agents keep the network but not the system's sockets, except
+those that answer name lookups, and on x86_64 and aarch64 they cannot
+open a Unix socket at all. Where no sandbox can be
+set up the command
+refuses to build, with exit status 2; `--unisolated` builds without one, for a project you trust,
 and prints a warning. See [Security](security.md).
+
+Each build is stopped if it is still running after 20 minutes
+(`--build-timeout SECONDS` changes this), together with every process it
+started, and a stopped build fails the `build` check (`dbt build did not
+finish within the gate's time limit and was stopped`); the other checks are
+then skipped. A process a build starts and leaves running is stopped when
+the build ends, and only the last 256 KiB of what a build prints is read
+back. Graph runs use the 20-minute limit.
+
+Each build, and every process it starts, can use at most half the
+computer's memory as private memory, and never less than 4 GiB
+(`--build-memory GIB` changes this); an allocation past that fails inside the build, so the model fails
+and with it the `build` check. DuckDB's own memory limit is set to a quarter
+of that in the profile the gate writes, so a large query writes part of its
+work to disk rather than failing, and what it writes there is capped at the
+build's memory limit and at half the free space on the work folder's disk
+(`max_temp_directory_size`); a query that spills past it fails the build.
+Graph runs use the default.
 
 What to expect is declared in a JSON file that is kept outside the dbt
 project, so the checks cannot be edited by whoever writes the models:
@@ -926,7 +948,8 @@ names must exist, a staging model takes columns only from its own table,
 and a rule may name no table; a money column written with its own table in
 front is kept by its name),
 then counts each rule on the raw files, in a separate process in the
-sandbox with no network (see [security](security.md)). A checked and counted contract is
+sandbox with no network and with as much memory and spill space as a gate
+build (see [security](security.md)); a rule that takes more fails the count. A checked and counted contract is
 kept as `architect/attempt-<n>/contract.json`, with what each model keeps
 of its source in `counts.json`, and written out as `SPEC.md`,
 which every engineer attempt finds in its folder; the engineer is asked to

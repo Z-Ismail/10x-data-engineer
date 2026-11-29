@@ -6,6 +6,69 @@ Notable changes to this project.
 
 ### Security
 
+- DuckDB writes at most as much to disk past its memory share as the
+  memory limit allows (half the computer's memory, at least 4 GiB, or
+  `--build-memory`), and never more than half the free space on the work
+  folder's disk, in the gate's builds and when counting a contract's rules.
+  Its own default was 90% of the free space, so one query could fill the
+  disk; now it fails the build or the count. A model in a gate build can
+  still raise the setting; a contract's rule cannot.
+- The process that counts a contract's rules on the raw files, and every
+  process it starts, can use at most as much memory as a gate build (half
+  the computer's memory, at least 4 GiB). A rule an agent wrote could take
+  the computer's memory within the five minutes the count may run; now its
+  allocation fails and the contract is refused. DuckDB is told a quarter of
+  the limit and cannot be told more, so a large count writes part of its
+  work to disk instead.
+- Each dbt build the gate runs, and every process it starts, can use at most
+  half the computer's memory, at least 4 GiB
+  (`python -m tenx.gate --build-memory GIB` changes this). A model that took
+  memory without end could exhaust the computer's memory within the time
+  limit, and the kernel would then stop one of the user's programs; now its
+  allocation fails and the project fails `build`. DuckDB is told to keep
+  within a quarter of the limit, so a large query writes part of its work
+  to disk instead.
+- The gate stops each dbt build that is still running after 20 minutes
+  (`python -m tenx.gate --build-timeout SECONDS` changes this) and fails the
+  project. A model that never finished held the gate, and a graph run with
+  it, indefinitely, since a build spends nothing a budget could stop; a
+  process a build started and left running also kept the gate waiting after
+  dbt had finished. Each build now runs in its own process group, with its
+  output in a file rather than a pipe, and whatever it leaves running is
+  killed when it ends. Only the last 256 KiB of a build's output is read.
+- The gate's builds of an agent's project and the counting of a spec's
+  rules can no longer open Unix sockets either, on x86_64 and aarch64
+  Linux. They had no network and no `/run`, but a socket file in a folder
+  they are shown could still answer a dbt Python model. They now start
+  through the same launcher with the seccomp filter, and the start-up check
+  tries it for them before any build.
+- Sandboxed agents can no longer open Unix sockets at all, on x86_64 and
+  aarch64 Linux. Covering socket files one by one left out a socket a
+  service makes again while an agent runs, socket files outside `/run`, and,
+  before Linux 6.12, sockets bound to abstract names. The agents' launcher
+  now installs a seccomp filter that refuses every new Unix socket (stream
+  socket pairs, which programs use to talk to their own children, still
+  work), io_uring, which can open sockets without the usual call, and calls
+  made through another architecture's entry. Everything an agent starts
+  inherits the filter. If it cannot be installed, the agent is not started,
+  and the start-up check tries it before any agent runs. On other machines
+  agents run without it, and `python -m tenx.engineer` says so in its
+  sandbox line.
+- Sandboxed agents can no longer connect to Unix sockets bound to abstract
+  names outside their sandbox. Such a socket has no file to cover and
+  belongs to the network, which agents share with the computer, so an X
+  server or a session bus listening on one could answer an agent. Each
+  agent now starts through a short launcher that scopes it with Landlock
+  (Linux 6.12 and later), so it and everything it starts can reach only
+  abstract sockets made inside that scope. On older kernels agents run as
+  before, and `python -m tenx.engineer` says in its sandbox line that they
+  are not kept from them.
+- Sandboxed agents no longer reach the system's sockets. They keep the
+  network, which Claude Code needs, and kept `/run`, where a socket file
+  stays reachable through a read-only mount: Docker's socket alone gives
+  control of the computer to whoever may use it. Each socket in `/run` and
+  `/var/run` is now covered when an agent starts, by emptying its own folder
+  or by an empty file; the sockets that answer name lookups stay.
 - The gate's dbt builds and the contract's counting process run without the
   network. They run agent-written code and need nothing from outside, but
   could reach the internet and the system's sockets (such as Docker's). In
@@ -278,6 +341,10 @@ Notable changes to this project.
 
 ### Fixed
 
+- A contract rule that failed after more than two seconds of counting is
+  refused with the model's name and DuckDB's error again; DuckDB's progress
+  bar had been printed on the same line as the answer, which then could not
+  be read.
 - A built wheel now contains `tenx.adapters` and `tenx.backends`; only
   editable installs had them.
 - Agents in the sandbox can run shell commands when the runner is started

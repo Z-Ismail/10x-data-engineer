@@ -76,6 +76,14 @@ sandbox.
 Usage:
     python -m tenx.gate path/to/project --raw demo/data --checks gate.json
 
+Each build is stopped after 20 minutes, or after --build-timeout SECONDS,
+and a stopped build fails the project. Each build, and every process it
+starts, can use at most half the computer's memory (at least 4 GiB), or
+--build-memory GIB; past that a model fails rather than the computer.
+DuckDB writes what does not fit in its share of that memory to disk, at
+most as much as the build's memory limit and never more than half the free
+space on the work folder's disk.
+
 The command builds in a sandbox (bubblewrap, Linux) and refuses to run where
 none can be set up, unless given --unisolated.
 
@@ -88,9 +96,14 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
+import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -134,6 +147,46 @@ LOG_DIR = "logs"
 EXPECTED_FILE = "expected.duckdb"
 EXPECTED_CATALOG = "tenx_expected"
 OUTPUT_TAIL = 15
+# How long one dbt build may run before the gate stops it. A model can loop
+# forever, and nothing else would end the build: it spends no tokens, so no
+# budget stops it either.
+BUILD_TIMEOUT_SECONDS = 20 * 60.0
+# Only the end of what a build printed is read back, so a model that prints
+# without end cannot fill the gate's memory.
+OUTPUT_LIMIT = 256 * 1024
+# How long the gate waits for a stopped build's processes to exit.
+GROUP_EXIT_SECONDS = 10.0
+# How much memory one dbt build may use: half the computer's memory, so a
+# model that takes memory without end fails the build rather than the
+# computer, and never less than this, so builds work on a small computer.
+GIB = 2**30
+BUILD_MEMORY_FLOOR = 4 * GIB
+# DuckDB's own memory limit, as a share of the build's: past it DuckDB
+# writes its work to disk rather than failing at the build's limit, and it
+# still needs room outside it (its limit covers only its buffer manager).
+DUCKDB_SHARE = 4
+# What DuckDB writes to disk past its memory limit: at most as much as the
+# build may hold in memory, and never more than this share of the free space
+# on the work folder's disk, so a query that spills without end fails rather
+# than filling the computer's disk. DuckDB's own default is 90% of it.
+SPILL_DISK_SHARE = 2
+# Started in front of a build: lower the limit on its private writable
+# memory (RLIMIT_DATA: heap, anonymous mappings and thread stacks), then
+# become the build. Every process it starts inherits the limit, inside a
+# sandbox too. Not the address space (RLIMIT_AS): Python, dbt and DuckDB
+# reserve far more of it than they use, more with each processor, so a limit
+# on it fails ordinary builds on a computer with many processors. A lower
+# hard limit the user already has is kept.
+MEMORY_LIMITER = """\
+import os, resource, sys
+
+limit = int(sys.argv[1])
+hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
+if hard != resource.RLIM_INFINITY:
+    limit = min(limit, hard)
+resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
 EXAMPLES = 3
 MODEL_FIELDS = {"name", "key", "source", "exclusions", "totals", "expected"}
 EXCLUSION_FIELDS = {"name", "where", "duplicate_rows"}
@@ -1020,7 +1073,7 @@ def _is_model(unique_id: str, name: str) -> bool:
 
 
 def check_build(
-    exit_code: int, run_results: dict | None, models: list[ModelSpec], output: str = ""
+    exit_code: int | None, run_results: dict | None, models: list[ModelSpec], output: str = ""
 ) -> tuple[list[Result], dict[str, str]]:
     """Judge a finished ``dbt build`` from its exit status and run results.
 
@@ -1031,7 +1084,11 @@ def check_build(
     """
     if run_results is None:
         tail = "\n".join(output.strip().splitlines()[-OUTPUT_TAIL:])
-        detail = f"dbt build exited {exit_code} and recorded no results"
+        detail = (
+            "dbt build did not finish within the gate's time limit and was stopped"
+            if exit_code is None
+            else f"dbt build exited {exit_code} and recorded no results"
+        )
         results = [Result("build", "project", FAIL, f"{detail}\n{tail}" if tail else detail)]
         results += [
             Result("build", model.name, FAIL, "the model was not built") for model in models
@@ -1119,7 +1176,7 @@ def built_models(run_results: dict | None) -> dict[str, tuple[str, str]]:
 def check_repeat_build(
     workdir: Path,
     first: dict[str, tuple[str, str]],
-    exit_code: int,
+    exit_code: int | None,
     run_results: dict | None,
     output: str,
 ) -> list[Result]:
@@ -1162,22 +1219,33 @@ def build_project(
     database_file: str = DATABASE_FILE,
     sandbox: Sandbox | None = None,
     hidden: tuple[Path, ...] = (),
-) -> tuple[int, dict | None, str]:
+    timeout: float = BUILD_TIMEOUT_SECONDS,
+    memory: int | None = None,
+) -> tuple[int | None, dict | None, str]:
     """Run ``dbt build`` on the project into a new database under workdir.
 
     dbt runs as its own process, as its documentation asks of callers, and
     with a connection profile written here, so the project cannot choose
     which database it is built into. In ``sandbox`` the build sees the
     project and the raw files read-only, can write only workdir, never
-    sees the ``hidden`` paths and has no network. Returns the exit status,
-    the parsed ``run_results.json`` if dbt wrote one, and what dbt printed.
+    sees the ``hidden`` paths and has no network. A build still running
+    after ``timeout`` seconds is stopped, with every process it started.
+    The build and each process it starts can use at most ``memory`` bytes
+    of private memory (by default half the computer's memory, at least
+    4 GiB), and DuckDB is told to keep within a quarter of that and to
+    write at most ``spill_limit`` bytes of its work to disk. Returns
+    the exit status (None for a stopped build), the parsed
+    ``run_results.json`` if dbt wrote one in time, and the end of what dbt
+    printed.
     """
     if not dbt_installed():
         raise GateError(
             'dbt is not installed; install it with: pip install "dbt-core~=1.12" "dbt-duckdb~=1.11"'
         )
+    memory = build_memory() if memory is None else memory
     profiles = workdir / "profiles"
     profiles.mkdir(parents=True)
+    spill = spill_limit(memory, workdir)
     database = workdir / database_file
     (profiles / "profiles.yml").write_text(
         f"{PROFILE_NAME}:\n"
@@ -1186,7 +1254,10 @@ def build_project(
         "    gate:\n"
         "      type: duckdb\n"
         f"      path: {json.dumps(str(database))}\n"
-        "      threads: 1\n",
+        "      threads: 1\n"
+        "      settings:\n"
+        f"        memory_limit: '{memory // DUCKDB_SHARE // 2**20}MiB'\n"
+        f"        max_temp_directory_size: '{spill // 2**10}KiB'\n",
         encoding="utf-8",
     )
     target = workdir / TARGET_DIR
@@ -1222,25 +1293,130 @@ def build_project(
         command = sandbox.command(command, seen)
     except SandboxError as error:
         raise GateError(f"the build cannot be kept apart from the gate's files: {error}") from error
-    finished = subprocess.run(
+    code, output = _build(
         command,
-        cwd=project,
+        project,
         # In a sandbox, none of the caller's secrets: a model reads any
         # variable it is given through env_var.
-        env=environment(sandbox) | BUILD_ENVIRONMENT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
+        environment(sandbox) | BUILD_ENVIRONMENT,
+        timeout,
+        memory,
     )
     run_results = None
     results_file = target / "run_results.json"
-    if results_file.is_file():
+    if code is not None and results_file.is_file():
         try:
             run_results = json.loads(results_file.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             run_results = None
-    return finished.returncode, run_results, finished.stdout
+    return code, run_results, output
+
+
+def build_memory() -> int:
+    """The default limit on a build's memory, in bytes: half the computer's, at least 4 GiB."""
+    try:
+        physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError):
+        physical = 0
+    return max(BUILD_MEMORY_FLOOR, physical // 2)
+
+
+def spill_limit(memory: int, folder: Path) -> int:
+    """How many bytes DuckDB may write to disk in ``folder`` under a ``memory`` limit.
+
+    As much as the memory limit, but never more than half the folder's
+    disk has free now.
+    """
+    return max(0, min(int(memory), shutil.disk_usage(folder).free // SPILL_DISK_SHARE))
+
+
+def limited(command: list[str], memory: int) -> list[str]:
+    """``command`` started with at most ``memory`` bytes of private writable memory."""
+    python = os.path.normpath(os.path.abspath(sys.executable))
+    return [python, "-I", "-c", MEMORY_LIMITER, str(int(memory)), *command]
+
+
+def _build(
+    command: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+    memory: int | None = None,
+) -> tuple[int | None, str]:
+    """Run a build in its own process group; stop the group at the end.
+
+    dbt's output goes to an unnamed file rather than a pipe: a process the
+    build started and left running would keep a pipe open, and the gate
+    would wait for it however long it ran. When the build ends, or is
+    stopped at ``timeout``, whatever it left in its group is killed. With
+    ``memory``, the build and everything it starts can each use at most
+    that many bytes of private memory; an allocation past it fails inside
+    the build.
+    """
+    if memory is not None:
+        command = limited(command, memory)
+    with tempfile.TemporaryFile() as out:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        code: int | None
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            _wait_for_group(process.pid)
+        size = out.seek(0, os.SEEK_END)
+        out.seek(max(0, size - OUTPUT_LIMIT))
+        output = out.read().decode("utf-8", "replace")
+    if code is None:
+        output += f"\nthe gate stopped the build after {timeout:g} seconds\n"
+    return code, output
+
+
+def _wait_for_group(group: int, limit: float = GROUP_EXIT_SECONDS) -> None:
+    """Wait until every process killed in the group has exited.
+
+    Killed processes end a moment after the signal, and until then a stopped
+    build can still hold its database open. A process that has exited but
+    not been reaped holds nothing, so it is not waited for.
+    """
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        if not _running_in(group):
+            return
+        time.sleep(0.05)
+
+
+def _running_in(group: int) -> bool:
+    """Whether a process in the group has not yet exited, as far as /proc shows."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return True
+    for entry in proc.iterdir():
+        try:
+            # After the command name, which may hold spaces or brackets.
+            fields = (entry / "stat").read_text().rpartition(")")[2].split()
+        except (OSError, ValueError):
+            continue
+        if len(fields) > 2 and fields[2] == str(group) and fields[0] not in ("Z", "X"):
+            return True
+    return False
 
 
 def build_record(workdir: Path) -> dict[str, Path]:
@@ -1261,6 +1437,8 @@ def _run(
     workdir: Path,
     sandbox: Sandbox | None,
     hidden: tuple[Path, ...],
+    timeout: float = BUILD_TIMEOUT_SECONDS,
+    memory: int | None = None,
 ) -> list[Result]:
     files = source_files(raw)
     for model in models:
@@ -1285,7 +1463,7 @@ def _run(
     # Neither build may see the rows it is compared with.
     hidden = (*hidden, workdir / EXPECTED_FILE)
     exit_code, run_results, output = build_project(
-        project, raw, workdir, sandbox=sandbox, hidden=hidden
+        project, raw, workdir, sandbox=sandbox, hidden=hidden, timeout=timeout, memory=memory
     )
     results, relations = check_build(exit_code, run_results, models, output)
 
@@ -1332,6 +1510,8 @@ def _run(
             REPEAT_FILE,
             sandbox=sandbox,
             hidden=(*hidden, workdir / DATABASE_FILE),
+            timeout=timeout,
+            memory=memory,
         )
         results += check_repeat_build(workdir, first, *second)
     else:
@@ -1354,6 +1534,8 @@ def run_gate(
     workdir: Path | None = None,
     sandbox: Sandbox | None = None,
     hidden: tuple[Path, ...] = (),
+    timeout: float = BUILD_TIMEOUT_SECONDS,
+    memory: int | None = None,
 ) -> list[Result]:
     """Build the project from an empty database and run every check.
 
@@ -1361,7 +1543,9 @@ def run_gate(
     kept. Without a workdir they go to a temporary folder that is removed.
     With a sandbox, each build runs in it and cannot see the declaration,
     the expected rows or the ``hidden`` paths; without one, the builds can
-    read and change any file the user can.
+    read and change any file the user can. Each build is stopped if it is
+    still running after ``timeout`` seconds, and limited to ``memory`` bytes
+    (see build_project).
     """
     project = Path(project).resolve()
     raw = Path(raw).resolve()
@@ -1371,12 +1555,14 @@ def run_gate(
         raise GateError(f"{project} is not a dbt project: it has no dbt_project.yml")
     if workdir is None:
         with tempfile.TemporaryDirectory(prefix="tenx-gate-") as temporary:
-            return _run(project, raw, models, Path(temporary).resolve(), sandbox, hidden)
+            return _run(
+                project, raw, models, Path(temporary).resolve(), sandbox, hidden, timeout, memory
+            )
     workdir = Path(workdir).resolve()
     if workdir.exists() and (not workdir.is_dir() or any(workdir.iterdir())):
         raise GateError(f"{workdir} must be empty, so that the build starts from nothing")
     workdir.mkdir(parents=True, exist_ok=True)
-    return _run(project, raw, models, workdir, sandbox, hidden)
+    return _run(project, raw, models, workdir, sandbox, hidden, timeout, memory)
 
 
 def passed(results: list[Result]) -> bool:
@@ -1422,6 +1608,28 @@ def render(results: list[Result]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _seconds(value: str) -> float:
+    """A time limit given on the command line: a positive, finite number of seconds."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = math.nan
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"not a positive number of seconds: {value!r}")
+    return seconds
+
+
+def _gibibytes(value: str) -> int:
+    """A memory limit given on the command line in GiB: a positive, finite number, as bytes."""
+    try:
+        gibibytes = float(value)
+    except ValueError:
+        gibibytes = math.nan
+    if not math.isfinite(gibibytes) or gibibytes <= 0:
+        raise argparse.ArgumentTypeError(f"not a positive number of GiB: {value!r}")
+    return int(gibibytes * GIB)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("project", type=Path, help="the dbt project to check")
@@ -1440,6 +1648,22 @@ def main(argv: list[str] | None = None) -> int:
         help="build without a sandbox, so that the project's code can read and change any "
         "file you can; only for a project you trust",
     )
+    parser.add_argument(
+        "--build-timeout",
+        type=_seconds,
+        default=BUILD_TIMEOUT_SECONDS,
+        metavar="SECONDS",
+        help="stop a dbt build still running after this many seconds and fail the project "
+        f"(default: {BUILD_TIMEOUT_SECONDS:g})",
+    )
+    parser.add_argument(
+        "--build-memory",
+        type=_gibibytes,
+        metavar="GIB",
+        help="memory a dbt build and each process it starts may use, in GiB; a model "
+        "that needs more fails (default: half this computer's memory, at least "
+        f"{BUILD_MEMORY_FLOOR // GIB})",
+    )
     args = parser.parse_args(argv)
     try:
         sandbox = default_sandbox(unisolated=args.unisolated)
@@ -1449,7 +1673,15 @@ def main(argv: list[str] | None = None) -> int:
     if not sandbox.isolated:
         print("warning: built without a sandbox (--unisolated)", file=sys.stderr)
     try:
-        results = run_gate(args.project, args.raw, args.checks, args.workdir, sandbox)
+        results = run_gate(
+            args.project,
+            args.raw,
+            args.checks,
+            args.workdir,
+            sandbox,
+            timeout=args.build_timeout,
+            memory=args.build_memory,
+        )
     except GateError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

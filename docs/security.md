@@ -60,6 +60,29 @@ the home folder, and to change the declaration, the gate's databases, the
 project, the raw files and the home folder; every attempt fails in the
 sandbox and succeeds without it. `python -m tenx.gate` also builds in the
 sandbox, and refuses where none can be set up unless given `--unisolated`.
+Each build runs in its own process group and is stopped after 20 minutes
+(`--build-timeout`), so a model that never finishes cannot hold the gate or
+the run; whatever a build leaves running is killed when it ends, and in the
+sandbox nothing survives bubblewrap. The tests stop real builds whose Python
+model sleeps and starts another process, both with and without the sandbox.
+Each build also starts with a limit on the private memory it can use
+(`RLIMIT_DATA`: its heap, anonymous mappings and thread stacks): half the
+computer's memory, at least 4 GiB (`--build-memory GIB`). Every process the
+build starts inherits it, inside the sandbox too, so an allocation past it
+fails inside the build (a Python model gets `MemoryError`, DuckDB an out-of-memory
+error) and the project fails `build`, rather than the computer running out
+of memory and its out-of-memory killer stopping one of your programs.
+DuckDB is told to keep within a quarter of the limit, so a large query
+writes part of its work to disk instead of reaching it. What it writes there
+is capped too (DuckDB's `max_temp_directory_size`; its own default is 90% of
+the free space): at most the build's memory limit, and never more than half
+the free space on the work folder's disk when the build starts, so a query
+that spills without end fails the build rather than filling your disk. A
+model can still raise DuckDB's own settings, so this cap and DuckDB's memory
+share stop accidents, not a hostile model; dbt-duckdb applies the profile's
+settings again on every connection, so they cannot be locked. The tests build a
+real project whose Python model asks for more than the limit, in the
+sandbox, and one whose query spills past the disk cap.
 
 When a graph run repairs a failed project (`--repairs`), the engineer is
 told what the gate found, but never the rows the gate worked out from its
@@ -76,7 +99,13 @@ are made by a separate Python process in the same sandbox: it sees the raw
 files read-only and nothing of the run, the repository or the gate's
 expectations. Inside it, DuckDB may read only the raw folder and cannot
 change its settings, each count must be a single `SELECT`, and the process
-is stopped after five minutes. The tests check that a rule which adds a
+is stopped after five minutes. The process starts with the same memory limit
+as a gate build (half the computer's memory as private memory, at least
+4 GiB), which everything it starts inherits, and DuckDB is told a quarter of
+that before its settings are locked, so a large count writes part of its work
+to disk in the process's work folder and a rule that takes memory without end
+fails its count rather than the computer. What it writes to disk is capped as
+in a gate build, also before the lock, so a rule cannot raise it. The tests check that a rule which adds a
 statement of its own, reads a file outside the raw folder or writes into it
 is refused inside the counting process; that with those guards taken out,
 the sandbox alone shows the rule an empty file and keeps the raw folder
@@ -193,14 +222,109 @@ a sandboxed process with the network cut cannot reach a socket file in the
 folder standing for `/run`, and reaches it with the network; and the gate's
 builds read variables from `.env` files only when the switch is taken away.
 
+The agents keep the network, and `/run` too, since on some systems
+`/etc/resolv.conf` leads into it. Instead, every socket found in `/run` and
+`/var/run` when an agent starts is covered: a socket in a folder of its own
+(containerd's under `/run/containerd`, the D-Bus system bus under `/run/dbus`) by
+emptying that folder, so a service that makes its socket again while the
+agent runs stays hidden; one straight in `/run` (`/run/docker.sock`), or
+beside a name-lookup folder, by an empty file. A link to a socket covers
+the socket it leads to. The sockets that answer name lookups,
+`/run/systemd/resolve` and `/run/nscd`, stay. In the tests, a process in
+the real sandbox with the network kept connects to a listener on the host
+but not to a socket in a folder standing for `/run`, nor to one made again
+there while it runs; it reaches a socket in a name-lookup folder and one
+outside the sockets folders; and no socket of the computer running the
+tests is left in its `/run` but the name-lookup ones.
+
+A socket can also be bound to an abstract name instead of a file. It has no
+file to cover, and it belongs to the network, which agents share with the
+computer, so an X server, an older D-Bus session bus or any other program
+listening on such a name would answer an agent. Where the kernel offers
+Landlock's scoping (Linux 6.12 and later), each agent starts through a
+short launcher, run with the runner's own Python inside the sandbox, that
+restricts itself so that it and every process it starts can connect only to
+abstract sockets made inside that restriction, and then becomes the agent.
+If the restriction cannot be set, the launcher stops without starting the
+agent, and the start-up check runs it once before any agent. The gate's
+builds and the counting process need none of this: without the network they
+cannot reach these sockets at all. In the tests, a process in the real
+sandbox with the network kept cannot connect to a listener on an abstract
+name outside, and can without the launcher; its own abstract socket between
+its own processes, a socket file in a folder it is shown and a listener on
+the host's network still answer it; and a launcher that cannot set the
+restriction starts nothing. On older kernels agents run without it, and
+`python -m tenx.engineer` says in its sandbox line that they are not kept
+from abstract sockets.
+
+Covering socket files one at a time still leaves gaps: a socket a service
+makes again while an agent runs, or one that first appears after it
+starts, a socket file outside `/run`, and abstract sockets on kernels
+without Landlock's scope. Every one of them needs a new socket, so on
+x86_64 and aarch64 the same launcher also installs a seccomp filter, which
+the kernel applies to the agent and to every process it starts and which
+cannot be removed. The filter refuses `socket()` for Unix sockets (with
+"permission denied"), and Unix socket pairs other than stream pairs, which
+programs use to talk to their own children and which reach nothing else (a
+datagram pair can send to another socket by address). It also refuses
+io_uring, which can open a socket without calling `socket()`, and any call
+made through another architecture's entry, such as the 32-bit one a 64-bit
+x86 program can still use, whose numbers differ. A name lookup cannot ask
+a lookup service over a socket (nscd, systemd-resolved) either, so it
+depends on the other sources your system lists, such as `/etc/resolv.conf`.
+If the filter cannot be installed, the launcher starts
+nothing, and the start-up check tries it once before any agent. In the
+tests, the filter is run by an interpreter written apart from it on each
+call that matters, and copies broken on purpose (no architecture check, no
+x32 check, io_uring allowed, the socket type not masked) fail; installed in
+a real process, it refuses Unix sockets, datagram pairs, io_uring and the
+32-bit entry, in that process and its children, while network sockets and
+stream pairs work; and in the real sandbox a process with the network kept
+can no longer reach a socket file in a folder it is shown or an abstract
+socket outside, even with Landlock's scope off, and can without the filter.
+On other machines agents run without the filter, and `python -m
+tenx.engineer` says so in its sandbox line.
+
+The gate's builds and the counting process have no network and no `/run`,
+but a socket file in a folder they are shown (the project, the raw data,
+the Python install, or a system folder outside `/run`) would still answer a
+dbt Python model or anything else they run. So on x86_64 and aarch64 they
+start through the same launcher with the filter alone (Landlock's scope
+adds nothing without the network), and the start-up check starts its
+offline probe the same way, so a machine that cannot install the filter
+fails before any build. dbt's build and the counting script were traced to
+make no Unix socket, socket pair or io_uring call of their own. In the
+tests, a dbt Python model in the gate's build and a stand-in for the
+counting script, in the real sandbox, cannot reach a socket in the raw data
+folder, and can without the filter; the build's process shows the filter
+in force.
+
 What the sandbox does not cover yet:
 
 - The agents keep network access, which Claude Code needs, so an agent
-  could send out the raw data it can read. They also keep `/run`, since
-  name lookups can depend on it, so an agent can reach the system's
-  sockets, Docker's included if your user may use it.
-- Socket files outside `/run` (in a folder of yours that is not hidden)
-  can be reached from any sandboxed process.
+  could send out the raw data it can read.
+- On machines other than x86_64 and aarch64, a socket straight in `/run`
+  that a service makes again while an agent runs (Docker restarted, say) is
+  visible to that agent from then on, as is any socket that first appears
+  after the agent started, and socket files outside `/run` (in a folder of
+  yours that is not hidden) can be reached. On those machines with kernels
+  before Linux 6.12, or where Landlock is turned off, an agent can also
+  connect to sockets bound to abstract names outside the sandbox.
+- On machines other than x86_64 and aarch64, the gate's builds and the
+  counting process, which have no network and no `/run`, run without the
+  filter, so a dbt Python model in the gate's build could still reach a
+  socket file outside `/run` and your home folder.
+- The names of abstract sockets stay readable in `/proc/net/unix`.
+- A gate build's memory limit applies to each of its processes, not to all
+  of them together: a hostile model that starts many processes can still
+  take more in all. Nor does it count shared memory (an address-space limit
+  would, but fails ordinary builds on computers with many processors). Its
+  disk space is limited only for DuckDB's spill files, and a hostile model
+  can raise that limit; the database it builds, dbt's own files and the
+  sandbox's `/tmp`, which is held in memory, are not limited, so a hostile
+  model can still fill the disk or the memory until the build is stopped.
+  The contract's counting process has the same memory limit, and its spill
+  limit cannot be raised.
 - An agent can read and change its own sign-in file, as Claude Code itself
   must, and with network access could send the token out.
 

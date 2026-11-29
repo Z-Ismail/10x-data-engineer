@@ -18,16 +18,22 @@ for an unisolated run on purpose, and that run is then marked as such.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import site
+import stat
 import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from platform import machine
 from shutil import which
+from textwrap import indent
 from typing import Protocol
+
+from tenx import seccomp
 
 BWRAP_INSTALL = (
     "sudo apt install bubblewrap (Debian, Ubuntu) or sudo dnf install bubblewrap (Fedora)"
@@ -40,7 +46,79 @@ SCRATCH_FOLDERS = (Path("/tmp"), Path("/var/tmp"), Path("/run/user"))
 # another network namespace, so a process cut off from the network is not
 # shown this folder either. Agents keep it: name lookups can depend on it.
 SOCKETS_FOLDER = Path("/run")
+# Agents keep the network but not the system's sockets: every socket found in
+# these folders when the sandbox starts is covered. Docker's socket alone
+# gives control of the computer to whoever may use it.
+SOCKET_FOLDERS = (SOCKETS_FOLDER, Path("/var/run"))
+# Except the ones that only answer name lookups, which can need them.
+KEPT_SOCKETS = (Path("/run/systemd/resolve"), Path("/run/nscd"))
 CHECK_SECONDS = 30
+# A socket bound to an abstract name has no file to cover: it belongs to the
+# network, which agents share with the computer. Landlock (Linux 6.12 and
+# later, its ABI 6) can keep a process and its children from connecting to
+# any abstract socket made outside them.
+LANDLOCK_SCOPE_ABI = 6
+# Exit code of the launcher when it cannot keep the command from those sockets.
+SCOPE_FAILED = 126
+# Run inside the sandbox before the agent: keep this process from sockets,
+# then become the agent, which inherits each limit with everything it
+# starts. Any failed step stops here, so the agent never runs without a
+# limit it was meant to have.
+LAUNCHER_START = (
+    f"SCOPE_FAILED = {SCOPE_FAILED}\n"
+    + """\
+import ctypes, os, sys
+
+
+def fail(what, error):
+    sys.stderr.write(f"cannot keep the agent from {what}: {error}\\n")
+    sys.exit(SCOPE_FAILED)
+"""
+)
+# Landlock's scope: no connecting to abstract sockets made outside.
+LANDLOCK_STEP = """
+CREATE_RULESET, RESTRICT_SELF = 444, 446
+SET_NO_NEW_PRIVS = 38
+SCOPE_ABSTRACT_UNIX_SOCKET = 1
+
+
+class Ruleset(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in ("fs", "net", "scoped")]
+
+
+libc = ctypes.CDLL(None, use_errno=True)
+ruleset = Ruleset(0, 0, SCOPE_ABSTRACT_UNIX_SOCKET)
+size = ctypes.c_size_t(ctypes.sizeof(ruleset))
+fd = libc.syscall(CREATE_RULESET, ctypes.byref(ruleset), size, ctypes.c_uint32(0))
+if (
+    fd < 0
+    or libc.prctl(SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+    or libc.syscall(RESTRICT_SELF, fd, ctypes.c_uint32(0)) != 0
+):
+    fail("abstract sockets", os.strerror(ctypes.get_errno()))
+os.close(fd)
+"""
+# The seccomp filter: no new Unix socket at all (tenx.seccomp).
+FILTER_STEP = (
+    "\ntry:\n"
+    + indent(seccomp.install_source, "    ")
+    + """\
+except OSError as error:
+    fail("Unix sockets", error.strerror)
+"""
+)
+LAUNCHER_END = "\nos.execvp(sys.argv[1], sys.argv[1:])\n"
+
+
+def launcher(scope: bool, program: bytes | None) -> str:
+    """The launcher's Python: Landlock's scope if ``scope``, the filter ``program`` if given."""
+    source = LAUNCHER_START
+    if scope:
+        source += LANDLOCK_STEP
+    if program:
+        source += f"\nPROGRAM = bytes.fromhex({program.hex()!r})\n" + FILTER_STEP
+    return source + LAUNCHER_END
+
 
 # What a sandboxed process is given of the caller's environment. Anything
 # else stays outside: a token, a cloud key or a database address in the
@@ -92,7 +170,8 @@ class Mounts:
     single files shown read-write at another path, as (source, target)
     pairs; the target must be inside the workspace or a writable folder.
     With ``network`` off, the command has no network but its own loopback
-    and reaches none of the system's sockets.
+    and none of the system's sockets folder. With it on, the system's
+    sockets are covered one by one, except those for name lookups.
     """
 
     workspace: Path
@@ -174,6 +253,19 @@ def python_folders() -> tuple[Path, ...]:
     return tuple(unique)
 
 
+def landlock_abi() -> int:
+    """The Landlock ABI version this kernel offers; 0 where it has none or it is off."""
+    if not sys.platform.startswith("linux"):
+        return 0
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
+        version = libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+    except (OSError, AttributeError):
+        return 0
+    return max(int(version), 0)
+
+
 def _inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
@@ -183,6 +275,22 @@ def _order(path: Path) -> tuple[int, str]:
     return len(path.parts), str(path)
 
 
+def _sockets(folder: Path):
+    """Every socket in a folder and the folders in it, links to sockets included."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                yield from _sockets(Path(entry.path))
+            elif stat.S_ISSOCK(os.stat(entry.path).st_mode):
+                yield Path(entry.path)
+        except OSError:
+            continue
+
+
 @dataclass(frozen=True)
 class Bubblewrap:
     """A bubblewrap sandbox (Linux)."""
@@ -190,10 +298,40 @@ class Bubblewrap:
     executable: str = "bwrap"
     home: Path = field(default_factory=Path.home)
     scratch: tuple[Path, ...] = SCRATCH_FOLDERS
+    sockets: tuple[Path, ...] = SOCKET_FOLDERS
+    kept_sockets: tuple[Path, ...] = KEPT_SOCKETS
+    # Keep commands that keep the network from abstract sockets made outside
+    # them, through the launcher. Needs Landlock ABI 6; default_sandbox
+    # turns it on where the kernel has it.
+    scope_abstract_sockets: bool = False
+    # Keep commands that keep the network from opening any Unix socket, with
+    # this seccomp filter (tenx.seccomp), through the same launcher. Covers
+    # socket files the sandbox does not hide and abstract sockets on every
+    # kernel; default_sandbox sets it where the machine has a filter.
+    unix_socket_filter: bytes | None = None
     name: str = "bubblewrap"
     isolated: bool = True
 
+    @property
+    def launched(self) -> bool:
+        """Whether commands that keep the network start through the launcher."""
+        return self.scope_abstract_sockets or bool(self.unix_socket_filter)
+
     def command(self, command: list[str], mounts: Mounts) -> list[str]:
+        # Commands without the network, such as the gate's builds, cannot
+        # reach an abstract socket outside, but can reach a socket file in a
+        # folder shown to them, so they are given the filter alone.
+        scope = self.scope_abstract_sockets and mounts.network
+        if scope or self.unix_socket_filter:
+            # The launcher runs with the runner's own Python, shown read-only,
+            # by its path tidied but not resolved: a virtual environment's
+            # python is a link, and the path given may pass through a folder
+            # the sandbox hides.
+            source = launcher(scope, self.unix_socket_filter)
+            python = os.path.normpath(os.path.abspath(sys.executable))
+            command = [python, "-I", "-c", source, *command]
+            shown = tuple(p for p in python_folders() if p not in mounts.read_only)
+            mounts = replace(mounts, read_only=(*mounts.read_only, *shown))
         workspace = Path(mounts.workspace).resolve()
         hidden = [Path(path).resolve() for path in mounts.hidden]
         # Hidden folders are replaced by empty ones; files are dealt with last.
@@ -226,6 +364,9 @@ class Bubblewrap:
         arguments = [self.executable, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
         for path in masks:
             arguments += ["--tmpfs", str(path)]
+        if mounts.network:
+            for covering in self._socket_masks(masks):
+                arguments += covering
         for path, flag in binds:
             arguments += [flag, str(path), str(path)]
         for source, target in files:
@@ -249,6 +390,35 @@ class Bubblewrap:
         arguments += ["--unshare-pid", "--die-with-parent", "--chdir", str(workspace), "--"]
         return arguments + list(command)
 
+    def _socket_masks(self, masks: list[Path]) -> list[list[str]]:
+        """What covers each system socket, for a sandbox that keeps the network.
+
+        A socket in its own folder is covered by emptying that folder, so a
+        service that makes its socket again while the agent runs is still
+        hidden; one straight in a sockets folder, or kept company by a folder
+        for name lookups, by an empty file. A link to a socket covers the
+        socket it leads to. Folders the user cannot open are passed over: no
+        one in the sandbox could reach a socket in them either.
+        """
+        roots = sorted({Path(path).resolve() for path in self.sockets if Path(path).is_dir()})
+        kept = [Path(path).resolve() for path in self.kept_sockets]
+        found = {path.resolve() for root in roots for path in _sockets(root)}
+        folders, files = set(), set()
+        for path in found:
+            if any(_inside(path, folder) for folder in kept + masks):
+                continue
+            parent = path.parent
+            own_folder = any(parent != root and _inside(parent, root) for root in roots)
+            if own_folder and not any(_inside(folder, parent) for folder in kept):
+                folders.add(parent)
+            else:
+                files.add(path)
+        folders = {f for f in folders if not any(f != o and _inside(f, o) for o in folders)}
+        files = {f for f in files if not any(_inside(f, folder) for folder in folders)}
+        covered = [(path, ["--tmpfs", str(path)]) for path in folders]
+        covered += [(path, ["--ro-bind", os.devnull, str(path)]) for path in files]
+        return [arguments for _, arguments in sorted(covered, key=lambda item: _order(item[0]))]
+
     @staticmethod
     def _files(
         files: tuple[tuple[Path, Path], ...], writable: list[Path]
@@ -268,9 +438,20 @@ class Bubblewrap:
         return checked
 
     def describe(self) -> str:
+        unix = (
+            "the agents and the gate's builds are kept from opening Unix sockets"
+            if self.unix_socket_filter
+            else "the agents are not kept from opening Unix sockets (no filter for this machine)"
+        )
+        abstract = (
+            "the agents from abstract sockets outside"
+            if self.scope_abstract_sockets
+            else "the agents not from abstract sockets outside by Landlock (needs Linux 6.12 "
+            "or later)"
+        )
         return (
             "bubblewrap: the agents and the gate's builds see only their own folder "
-            "and the files their work needs"
+            f"and the files their work needs; {unix}, and {abstract}"
         )
 
 
@@ -278,10 +459,31 @@ def check(sandbox: Bubblewrap) -> None:
     """Start an empty command in the sandbox, so a broken one fails before any agent runs.
 
     The command is cut off from the network, as the gate's builds are, so a
-    sandbox that cannot do that fails here too.
+    sandbox that cannot do that fails here too; where there is a filter for
+    Unix sockets, it starts through the launcher with it, as those builds
+    do. Where agents are kept from abstract sockets or Unix sockets, a
+    second command keeps the network, as agents do, and starts through the
+    launcher, so a launcher that cannot run fails here.
     """
+    _probe(
+        sandbox,
+        network=False,
+        hint="On Ubuntu 24.04 and later, AppArmor blocks it unless bubblewrap has a "
+        "profile that allows user namespaces",
+    )
+    if sandbox.launched:
+        _probe(sandbox, network=True)
+
+
+LAUNCHER_HINT = (
+    "The agents could not be kept from sockets with Landlock's scope or "
+    "the seccomp filter, which this computer should allow"
+)
+
+
+def _probe(sandbox: Bubblewrap, network: bool, hint: str = LAUNCHER_HINT) -> None:
     with tempfile.TemporaryDirectory() as folder:
-        probe = sandbox.command(["true"], Mounts(workspace=Path(folder), network=False))
+        probe = sandbox.command(["true"], Mounts(workspace=Path(folder), network=network))
         try:
             finished = subprocess.run(
                 probe,
@@ -297,10 +499,10 @@ def check(sandbox: Bubblewrap) -> None:
     if finished.returncode != 0:
         detail = finished.stdout.strip().splitlines()
         reason = detail[-1] if detail else f"exit {finished.returncode}"
+        if finished.returncode == SCOPE_FAILED and reason.startswith("cannot keep the agent"):
+            hint = LAUNCHER_HINT
         raise SandboxError(
-            f"bubblewrap is installed but cannot set up a sandbox here ({reason}). "
-            "On Ubuntu 24.04 and later, AppArmor blocks it unless bubblewrap has a "
-            "profile that allows user namespaces"
+            f"bubblewrap is installed but cannot set up a sandbox here ({reason}). {hint}"
         )
 
 
@@ -320,6 +522,10 @@ def default_sandbox(unisolated: bool = False, platform: str | None = None) -> Sa
     executable = which("bwrap")
     if executable is None:
         raise SandboxError(f"bubblewrap (bwrap) is needed to keep agents apart; {BWRAP_INSTALL}")
-    sandbox = Bubblewrap(executable)
+    sandbox = Bubblewrap(
+        executable,
+        scope_abstract_sockets=landlock_abi() >= LANDLOCK_SCOPE_ABI,
+        unix_socket_filter=seccomp.unix_socket_filter(machine()),
+    )
     check(sandbox)
     return sandbox
