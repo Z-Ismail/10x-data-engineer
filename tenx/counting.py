@@ -54,6 +54,8 @@ con = duckdb.connect()
 con.execute("SET allowed_directories = ?", [[job["raw"]]])
 con.execute("SET memory_limit = ?", [job["duckdb_memory"]])
 con.execute("SET enable_external_access = false")
+# DuckDB draws a progress bar on stderr, which is read with the answer.
+con.execute("SET enable_progress_bar = false")
 con.execute("SET lock_configuration = true")
 counts = {}
 for label, query in job["queries"]:
