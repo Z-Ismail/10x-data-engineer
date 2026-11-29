@@ -1,10 +1,10 @@
-"""Tests for the limit on what DuckDB writes to disk in a gate build.
+"""Tests for the limit on what DuckDB writes to disk in a gate build and a count.
 
 Past its memory limit DuckDB writes its work to disk, by default up to 90%
-of the free space there, so one query in a project's model could fill the
-computer's disk. Each build tells DuckDB to write at most as much as the
-build's memory limit, and never more than half the free space on the work
-folder's disk.
+of the free space there, so one query in a project's model or in a
+contract's rule could fill the computer's disk. Each build and each count
+tells DuckDB to write at most as much as the memory limit, and never more
+than half the free space on the work folder's disk.
 
 The sandboxed tests are skipped where bubblewrap cannot run, unless
 TENX_REQUIRE_SANDBOX is set, as it is in CI; then they fail instead.
@@ -17,10 +17,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from test_counting import CountCase
 from test_gate_memory import needs_sandbox
 
 from demo.generate import generate
+from tenx.contract import ContractError
+from tenx.counting import count_kept
 from tenx.gate import GIB, build_project, spill_limit
+from tenx.ports import KeptRows
 from tenx.sandbox import default_sandbox
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -126,6 +130,45 @@ class SandboxedBuildTest(BuildCase):
     def test_in_the_sandbox_a_query_that_spills_past_the_limit_fails(self):
         with free_disk(128 * MIB):
             self.assert_spill_refused(*self.build(default_sandbox()))
+
+
+# The same work as a contract's rule.
+SPILLING_RULE = f"(SELECT n FROM ({SPILLING_MODEL})) > 0"
+REFUSED = (
+    r"(?s)^model stg_shop__orders: could not count the rows of shop\.orders: "
+    r"Out of Memory Error.*max_temp_directory_size"
+)
+
+
+class CountTest(CountCase):
+    """Counts outside the sandbox."""
+
+    def test_duckdb_counts_with_the_limit(self):
+        # A rule that holds only when DuckDB was told the limit leaves out every order.
+        rule = "current_setting('max_temp_directory_size') = '64.0 MiB'"
+        with free_disk(128 * MIB):
+            counts = count_kept(self.with_rule(rule), self.raw, self.work, memory=GIB)
+        self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 4),), 0))
+        with free_disk(100 * GIB):
+            counts = count_kept(self.with_rule(rule), self.raw, self.work, memory=GIB)
+        self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 0),), 4))
+
+    def test_a_rule_that_spills_past_the_limit_is_refused(self):
+        with free_disk(128 * MIB), self.assertRaisesRegex(ContractError, REFUSED):
+            count_kept(self.with_rule(SPILLING_RULE), self.raw, self.work, memory=2 * GIB)
+
+
+@needs_sandbox
+class SandboxedCountTest(CountCase):
+    def test_in_the_sandbox_a_rule_that_spills_past_the_limit_is_refused(self):
+        with free_disk(128 * MIB), self.assertRaisesRegex(ContractError, REFUSED):
+            count_kept(
+                self.with_rule(SPILLING_RULE),
+                self.raw,
+                self.work,
+                default_sandbox(),
+                memory=2 * GIB,
+            )
 
 
 if __name__ == "__main__":
