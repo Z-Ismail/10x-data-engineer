@@ -80,6 +80,9 @@ Each build is stopped after 20 minutes, or after --build-timeout SECONDS,
 and a stopped build fails the project. Each build, and every process it
 starts, can use at most half the computer's memory (at least 4 GiB), or
 --build-memory GIB; past that a model fails rather than the computer.
+DuckDB writes what does not fit in its share of that memory to disk, at
+most as much as the build's memory limit and never more than half the free
+space on the work folder's disk.
 
 The command builds in a sandbox (bubblewrap, Linux) and refuses to run where
 none can be set up, unless given --unisolated.
@@ -95,6 +98,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -161,6 +165,11 @@ BUILD_MEMORY_FLOOR = 4 * GIB
 # writes its work to disk rather than failing at the build's limit, and it
 # still needs room outside it (its limit covers only its buffer manager).
 DUCKDB_SHARE = 4
+# What DuckDB writes to disk past its memory limit: at most as much as the
+# build may hold in memory, and never more than this share of the free space
+# on the work folder's disk, so a query that spills without end fails rather
+# than filling the computer's disk. DuckDB's own default is 90% of it.
+SPILL_DISK_SHARE = 2
 # Started in front of a build: lower the limit on its private writable
 # memory (RLIMIT_DATA: heap, anonymous mappings and thread stacks), then
 # become the build. Every process it starts inherits the limit, inside a
@@ -1223,7 +1232,8 @@ def build_project(
     after ``timeout`` seconds is stopped, with every process it started.
     The build and each process it starts can use at most ``memory`` bytes
     of private memory (by default half the computer's memory, at least
-    4 GiB), and DuckDB is told to keep within a quarter of that. Returns
+    4 GiB), and DuckDB is told to keep within a quarter of that and to
+    write at most ``spill_limit`` bytes of its work to disk. Returns
     the exit status (None for a stopped build), the parsed
     ``run_results.json`` if dbt wrote one in time, and the end of what dbt
     printed.
@@ -1235,6 +1245,7 @@ def build_project(
     memory = build_memory() if memory is None else memory
     profiles = workdir / "profiles"
     profiles.mkdir(parents=True)
+    spill = spill_limit(memory, workdir)
     database = workdir / database_file
     (profiles / "profiles.yml").write_text(
         f"{PROFILE_NAME}:\n"
@@ -1245,7 +1256,8 @@ def build_project(
         f"      path: {json.dumps(str(database))}\n"
         "      threads: 1\n"
         "      settings:\n"
-        f"        memory_limit: '{memory // DUCKDB_SHARE // 2**20}MiB'\n",
+        f"        memory_limit: '{memory // DUCKDB_SHARE // 2**20}MiB'\n"
+        f"        max_temp_directory_size: '{spill // 2**10}KiB'\n",
         encoding="utf-8",
     )
     target = workdir / TARGET_DIR
@@ -1307,6 +1319,15 @@ def build_memory() -> int:
     except (ValueError, OSError):
         physical = 0
     return max(BUILD_MEMORY_FLOOR, physical // 2)
+
+
+def spill_limit(memory: int, folder: Path) -> int:
+    """How many bytes DuckDB may write to disk in ``folder`` under a ``memory`` limit.
+
+    As much as the memory limit, but never more than half the folder's
+    disk has free now.
+    """
+    return max(0, min(int(memory), shutil.disk_usage(folder).free // SPILL_DISK_SHARE))
 
 
 def limited(command: list[str], memory: int) -> list[str]:
