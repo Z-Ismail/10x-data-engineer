@@ -35,7 +35,7 @@ from tenx.gate import (
     main,
     run_gate,
 )
-from tenx.sandbox import Mounts, SandboxError, default_sandbox
+from tenx.sandbox import Mounts, SandboxError, default_sandbox, environment
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROJECT = FIXTURES / "demo_project"
@@ -138,6 +138,61 @@ class LimitedBuildTest(unittest.TestCase):
                 else:
                     self.assertEqual(code, expected, output)
                     self.assertIn("MemoryError", output)
+
+
+ALLOCATOR = "DUCKDB_JE_MALLOC_CONF"
+# Prints how the build's DuckDB would set up its allocator.
+PRINT_CONF = f"import os; print(os.environ.get({ALLOCATOR!r}))"
+# DuckDB's allocator prints its settings on exit when told to.
+DUCKDB_STATS = "import duckdb; duckdb.connect().sql('select 1').fetchall()"
+
+
+class AllocatorTest(unittest.TestCase):
+    """DuckDB under the limit gives back memory it has finished with."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def run_python(self, code: str, env: dict, memory: int | None = CAP, command=None):
+        command = command or [sys.executable, "-c", code]
+        return _build(command, self.root, env, 120, memory)
+
+    def without_conf(self) -> dict:
+        return {name: value for name, value in os.environ.items() if name != ALLOCATOR}
+
+    def test_the_build_is_told_not_to_keep_unused_memory(self):
+        code, output = self.run_python(PRINT_CONF, self.without_conf())
+        self.assertEqual((code, output), (0, "retain:false\n"))
+
+    def test_options_already_set_are_read_after_it(self):
+        env = self.without_conf() | {ALLOCATOR: "narenas:1,dirty_decay_ms:0"}
+        code, output = self.run_python(PRINT_CONF, env)
+        self.assertEqual((code, output), (0, "retain:false,narenas:1,dirty_decay_ms:0\n"))
+
+    def test_without_a_limit_the_environment_is_unchanged(self):
+        code, output = self.run_python(PRINT_CONF, self.without_conf(), memory=None)
+        self.assertEqual((code, output), (0, "None\n"))
+
+    def test_duckdb_reads_it(self):
+        env = self.without_conf() | {ALLOCATOR: "stats_print:true"}
+        code, output = self.run_python(DUCKDB_STATS, env)
+        self.assertEqual(code, 0, output[-2000:])
+        self.assertIn("opt.retain: false\n", output)
+        # Without the limit DuckDB keeps it, so the line above is the limiter's.
+        code, output = self.run_python(DUCKDB_STATS, env, memory=None)
+        self.assertEqual(code, 0, output[-2000:])
+        self.assertIn("opt.retain: true\n", output)
+
+    @needs_sandbox
+    def test_in_the_sandbox_the_build_is_told_too(self):
+        sandbox = default_sandbox()
+        mounts = Mounts(workspace=self.root, network=False)
+        env = environment(sandbox, self.without_conf())
+        command = sandbox.command([sys.executable, "-c", PRINT_CONF], mounts)
+        code, output = self.run_python("", env, command=command)
+        self.assertEqual((code, output), (0, "retain:false\n"))
 
 
 GREEDY_MODEL = """

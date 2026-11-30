@@ -177,6 +177,12 @@ SPILL_DISK_SHARE = 2
 # reserve far more of it than they use, more with each processor, so a limit
 # on it fails ordinary builds on a computer with many processors. A lower
 # hard limit the user already has is kept.
+#
+# DuckDB's own allocator (jemalloc) keeps memory it has finished with as
+# writable mappings for later reuse, and the limit counts them: a large
+# query's mappings reached twice what it held, enough to fail under the
+# limit. Told not to keep them, it unmaps them, so the limit counts what
+# DuckDB uses. Options already set are read after ours, so they still apply.
 MEMORY_LIMITER = """\
 import os, resource, sys
 
@@ -185,6 +191,8 @@ hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
 if hard != resource.RLIM_INFINITY:
     limit = min(limit, hard)
 resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+conf = os.environ.get("DUCKDB_JE_MALLOC_CONF")
+os.environ["DUCKDB_JE_MALLOC_CONF"] = "retain:false" + ("," + conf if conf else "")
 os.execvp(sys.argv[2], sys.argv[2:])
 """
 EXAMPLES = 3
