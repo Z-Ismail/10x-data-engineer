@@ -17,6 +17,7 @@ from unittest import mock
 from test_counting import CountCase
 from test_gate_sandbox import needs_sandbox
 from test_spec import CONTRACT
+from test_spill_limit import free_disk
 
 from tenx import counting
 from tenx.contract import ContractError
@@ -31,10 +32,8 @@ CAP = 1 * GIB
 # one, measured), yet small enough not to exhaust a test computer if the
 # limit were missing.
 GREEDY_RULE = "length(repeat('x', 1500000000)) > 0"
-# Finding 80 million distinct random numbers needs more memory than a 2 GiB
-# limit allows unless DuckDB writes part of the work to disk. At 1 GiB the
-# room DuckDB needs outside its own limit ran out on a computer with four
-# processors.
+# Finding 80 million distinct random numbers needs more memory than DuckDB
+# is given under a 2 GiB limit, so it writes part of the work to disk.
 SPILL_CAP = 2 * GIB
 LARGE_DISTINCT_RULE = (
     "(SELECT count(*) FROM (SELECT DISTINCT (random() * 1e12)::BIGINT FROM range(80000000))) > 0"
@@ -114,6 +113,19 @@ class SandboxLimitTest(CountCase):
             memory=SPILL_CAP,
         )
         self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 4),), 0))
+
+    def test_the_large_count_needs_the_disk(self):
+        with (
+            free_disk(0),
+            self.assertRaisesRegex(ContractError, r"Out of Memory Error"),
+        ):
+            count_kept(
+                self.with_rule(LARGE_DISTINCT_RULE),
+                self.raw,
+                self.work,
+                default_sandbox(),
+                memory=SPILL_CAP,
+            )
 
 
 if __name__ == "__main__":
