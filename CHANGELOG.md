@@ -4,6 +4,15 @@ Notable changes to this project.
 
 ## Unreleased
 
+### Fixed
+
+- A large query in a gate build or a contract count could fail with
+  `bad allocation` well inside the memory limit: DuckDB's allocator keeps
+  memory it has finished with for reuse, and the limit counts it. Under the
+  limit DuckDB is now told to give it back (`DUCKDB_JE_MALLOC_CONF` starts
+  `retain:false`), so the limit counts what it uses; a large count's peak
+  went from about twice its resident memory to a little over it.
+
 ### Security
 
 - DuckDB writes at most as much to disk past its memory share as the
