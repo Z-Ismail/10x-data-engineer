@@ -73,7 +73,10 @@ fails inside the build (a Python model gets `MemoryError`, DuckDB an out-of-memo
 error) and the project fails `build`, rather than the computer running out
 of memory and its out-of-memory killer stopping one of your programs.
 DuckDB is told to keep within a quarter of the limit, so a large query
-writes part of its work to disk instead of reaching it. What it writes there
+writes part of its work to disk instead of reaching it, and its allocator
+is told to give back memory it has finished with (`DUCKDB_JE_MALLOC_CONF`
+starts `retain:false`; options you pass through `TENX_SANDBOX_ENV` are read
+after it), because the limit counts memory it keeps for reuse as well. What it writes there
 is capped too (DuckDB's `max_temp_directory_size`; its own default is 90% of
 the free space): at most the build's memory limit, and never more than half
 the free space on the work folder's disk when the build starts, so a query

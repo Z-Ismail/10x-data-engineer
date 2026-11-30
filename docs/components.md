@@ -174,7 +174,9 @@ computer's memory as private memory, and never less than 4 GiB
 (`--build-memory GIB` changes this); an allocation past that fails inside the build, so the model fails
 and with it the `build` check. DuckDB's own memory limit is set to a quarter
 of that in the profile the gate writes, so a large query writes part of its
-work to disk rather than failing, and what it writes there is capped at the
+work to disk rather than failing (its allocator is told to give back memory
+it has finished with, which the limit would otherwise count), and what it
+writes there is capped at the
 build's memory limit and at half the free space on the work folder's disk
 (`max_temp_directory_size`); a query that spills past it fails the build.
 Graph runs use the default.
