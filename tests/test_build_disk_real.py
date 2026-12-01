@@ -1,9 +1,9 @@
 """Real dbt builds under the gate's disk limit.
 
-A model that writes a table larger than the limit fails its build with
-"File too large", and a model that writes many files of its own into the
-build's folder is stopped; the reference project still builds. Free space
-is faked at ``os.statvfs`` so that the limit is small.
+A model that writes a table larger than the limit fails its build, its
+database stopped at the limit, and a model that writes many files of its own
+into the build's folder is stopped. Free space is faked at ``os.statvfs`` so
+that the limit is small.
 
 The sandboxed tests are skipped where bubblewrap cannot run, unless
 TENX_REQUIRE_SANDBOX is set, as it is in CI; then they fail instead.

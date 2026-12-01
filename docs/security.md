@@ -87,6 +87,18 @@ settings again on every connection, so they cannot be locked. The tests build a
 real project whose Python model asks for more than the limit, in the
 sandbox, and one whose query spills past the disk cap.
 
+Each build may also write at most half the free space on its work folder's
+disk when it starts. No file the build or anything it starts writes can
+grow past that (`RLIMIT_FSIZE`, inherited inside the sandbox, where a model
+cannot raise it; the signal sent at the limit is ignored, so the write fails
+with "File too large" rather than ending the process). Because a model
+could write many files under that size, the gate also looks at the build's
+work folder every half second and stops the build, with every process it
+started, once the folder has grown past the limit since the build started,
+or holds more than 100,000 files; the build then fails `build`. The tests
+build real projects, in the sandbox and outside it, with a model that writes
+a table larger than the limit and one that writes many files of its own.
+
 When a graph run repairs a failed project (`--repairs`), the engineer is
 told what the gate found, but never the rows the gate worked out from its
 hidden reference query, only how many differ; a check that does not say
@@ -108,7 +120,8 @@ as a gate build (half the computer's memory as private memory, at least
 that before its settings are locked, so a large count writes part of its work
 to disk in the process's work folder and a rule that takes memory without end
 fails its count rather than the computer. What it writes to disk is capped as
-in a gate build, also before the lock, so a rule cannot raise it. The tests check that a rule which adds a
+in a gate build, also before the lock, so a rule cannot raise it, and no file
+it writes can grow past what a gate build may write. The tests check that a rule which adds a
 statement of its own, reads a file outside the raw folder or writes into it
 is refused inside the counting process; that with those guards taken out,
 the sandbox alone shows the rule an empty file and keeps the raw folder
@@ -322,12 +335,14 @@ What the sandbox does not cover yet:
   of them together: a hostile model that starts many processes can still
   take more in all. Nor does it count shared memory (an address-space limit
   would, but fails ordinary builds on computers with many processors). Its
-  disk space is limited only for DuckDB's spill files, and a hostile model
-  can raise that limit; the database it builds, dbt's own files and the
-  sandbox's `/tmp`, which is held in memory, are not limited, so a hostile
-  model can still fill the disk or the memory until the build is stopped.
-  The contract's counting process has the same memory limit, and its spill
-  limit cannot be raised.
+  disk use is checked every half second, so a model writing many files can
+  pass the limit by what it writes in that time before it is stopped (one
+  file cannot), and a build run with `--unisolated` is checked only in its
+  work folder and could raise its file-size limit if run as root. The
+  sandbox's `/tmp` is held in memory and not counted, so a hostile model can
+  still fill the memory until the build is stopped. The contract's counting
+  process has the same memory limit, and its spill and file-size limits
+  cannot be raised.
 - An agent can read and change its own sign-in file, as Claude Code itself
   must, and with network access could send the token out.
 
