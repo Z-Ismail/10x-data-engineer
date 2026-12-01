@@ -28,7 +28,9 @@ through the same launcher with the Unix socket filter on x86_64 and
 aarch64, and dbt loads no `.env` file in the gate's builds. Each gate build
 and the counting process can use at most half the computer's memory (at
 least 4 GiB), and DuckDB may write at most as much to disk (less when the
-disk is short), so a test project or contract should not need more. Agents keep the network, but each
+disk is short), so a test project or contract should not need more. A gate
+build may write at most half the work folder's free disk, and is stopped
+past it. Agents keep the network, but each
 socket in `/run` and `/var/run` is covered for them, so a stand-in must not
 expect to reach a service's socket there. An agent starts through a launcher
 run with the runner's Python; on x86_64 and aarch64 it and everything it

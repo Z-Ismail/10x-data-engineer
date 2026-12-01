@@ -33,6 +33,7 @@ from tenx.contract import ContractError, to_declaration
 from tenx.gate import (
     DUCKDB_SHARE,
     GateError,
+    build_disk,
     build_memory,
     claimed_by_filters,
     limited,
@@ -141,7 +142,8 @@ def count_kept(
 
     The counting process can use at most ``memory`` bytes of private memory
     (by default as much as a gate build), and DuckDB a quarter of that,
-    writing at most ``spill_limit`` bytes of its work to disk in workdir.
+    writing at most ``spill_limit`` bytes of its work to disk in workdir;
+    no file it writes can grow past what a gate build there may write.
     """
     memory = build_memory() if memory is None else memory
     raw = Path(raw).resolve()
@@ -162,7 +164,9 @@ def count_kept(
         # and the folders on a path such as ../venv/bin/python may be hidden.
         python = os.path.normpath(os.path.abspath(sys.executable))
         sandbox = sandbox or Unisolated()
-        command = limited(sandbox.command([python, "-I", "-c", SCRIPT], seen), memory)
+        command = limited(
+            sandbox.command([python, "-I", "-c", SCRIPT], seen), memory, build_disk(workdir)
+        )
     except SandboxError as error:
         raise ContractError(f"the rules cannot be counted apart from the run: {error}") from error
     job = json.dumps(
