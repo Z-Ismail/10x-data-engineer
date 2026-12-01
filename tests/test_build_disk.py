@@ -10,6 +10,7 @@ The sandboxed tests are skipped where bubblewrap cannot run, unless
 TENX_REQUIRE_SANDBOX is set, as it is in CI; then they fail instead.
 """
 
+import json
 import os
 import resource
 import shutil
@@ -17,12 +18,18 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from test_counting import CountCase
 from test_gate_memory import needs_sandbox
+from test_spec import CONTRACT
 from test_spill_limit import free_disk
 
+from tenx import counting
+from tenx.contract import ContractError
+from tenx.counting import count_kept
 from tenx.gate import GIB, _build, build_disk, limited
-from tenx.sandbox import Mounts, default_sandbox
+from tenx.sandbox import Mounts, Unisolated, default_sandbox
 
 MIB = 2**20
 MEMORY = 1 * GIB
@@ -157,6 +164,41 @@ class FileLimitTest(unittest.TestCase):
                     self.assertTrue(output.startswith(expected), output)
                 else:
                     self.assertTrue(output.endswith(expected), output)
+
+
+# Stands in for the counting script: reports, as a failed count, its own
+# file-size limit and that of a process it starts.
+FILE_LIMIT_PROBE = """
+import json, resource, subprocess, sys
+sys.stdin.read()
+child = subprocess.run(
+    [sys.executable, "-c", "import resource; print(resource.getrlimit(resource.RLIMIT_FSIZE)[1])"],
+    capture_output=True, text=True,
+).stdout.strip()
+found = [resource.getrlimit(resource.RLIMIT_FSIZE)[1], int(child)]
+print(json.dumps({"failed": "", "error": json.dumps(found)}))
+sys.exit(1)
+"""
+
+
+class CountFileLimitTest(CountCase):
+    """The counting process's files are held to what a build may write."""
+
+    def probe(self, sandbox) -> list:
+        with (
+            mock.patch.object(counting, "SCRIPT", FILE_LIMIT_PROBE),
+            free_disk(6 * GIB),
+            self.assertRaises(ContractError) as caught,
+        ):
+            count_kept(CONTRACT, self.raw, self.work, sandbox, memory=MEMORY)
+        return json.loads(str(caught.exception).rpartition(": ")[2])
+
+    def test_the_process_and_what_it_starts_have_the_limit(self):
+        self.assertEqual(self.probe(Unisolated()), [3 * GIB, 3 * GIB])
+
+    @needs_sandbox
+    def test_in_the_sandbox_too(self):
+        self.assertEqual(self.probe(default_sandbox()), [3 * GIB, 3 * GIB])
 
 
 if __name__ == "__main__":
