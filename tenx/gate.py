@@ -165,11 +165,12 @@ BUILD_MEMORY_FLOOR = 4 * GIB
 # writes its work to disk rather than failing at the build's limit, and it
 # still needs room outside it (its limit covers only its buffer manager).
 DUCKDB_SHARE = 4
-# What DuckDB writes to disk past its memory limit: at most as much as the
-# build may hold in memory, and never more than this share of the free space
-# on the work folder's disk, so a query that spills without end fails rather
-# than filling the computer's disk. DuckDB's own default is 90% of it.
-SPILL_DISK_SHARE = 2
+# How much one dbt build may write to disk: this share of the free space on
+# its work folder's disk when it starts, so a model that writes without end
+# (a huge table, or files of its own) fails rather than filling the
+# computer's disk. What DuckDB writes past its memory limit is held to the
+# smaller of this and the memory limit; DuckDB's own default is 90% of it.
+BUILD_DISK_SHARE = 2
 # Started in front of a build: lower the limit on its private writable
 # memory (RLIMIT_DATA: heap, anonymous mappings and thread stacks), then
 # become the build. Every process it starts inherits the limit, inside a
@@ -183,17 +184,29 @@ SPILL_DISK_SHARE = 2
 # query's mappings reached twice what it held, enough to fail under the
 # limit. Told not to keep them, it unmaps them, so the limit counts what
 # DuckDB uses. Options already set are read after ours, so they still apply.
+#
+# Given a size for files too (RLIMIT_FSIZE), no file the build writes can
+# grow past it. The signal sent at the limit is ignored, and stays ignored in
+# every program the build starts, so the write fails with "File too large"
+# inside the build rather than ending the process that made it.
 MEMORY_LIMITER = """\
-import os, resource, sys
+import os, resource, signal, sys
 
-limit = int(sys.argv[1])
-hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
-if hard != resource.RLIM_INFINITY:
-    limit = min(limit, hard)
-resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+
+def lower(kind, limit):
+    hard = resource.getrlimit(kind)[1]
+    if hard != resource.RLIM_INFINITY:
+        limit = min(limit, hard)
+    resource.setrlimit(kind, (limit, limit))
+
+
+lower(resource.RLIMIT_DATA, int(sys.argv[1]))
+if sys.argv[2] != "-":
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    lower(resource.RLIMIT_FSIZE, int(sys.argv[2]))
 conf = os.environ.get("DUCKDB_JE_MALLOC_CONF")
 os.environ["DUCKDB_JE_MALLOC_CONF"] = "retain:false" + ("," + conf if conf else "")
-os.execvp(sys.argv[2], sys.argv[2:])
+os.execvp(sys.argv[3], sys.argv[3:])
 """
 EXAMPLES = 3
 MODEL_FIELDS = {"name", "key", "source", "exclusions", "totals", "expected"}
@@ -1241,7 +1254,9 @@ def build_project(
     The build and each process it starts can use at most ``memory`` bytes
     of private memory (by default half the computer's memory, at least
     4 GiB), and DuckDB is told to keep within a quarter of that and to
-    write at most ``spill_limit`` bytes of its work to disk. Returns
+    write at most ``spill_limit`` bytes of its work to disk. No file the
+    build writes can grow past half the free space on workdir's disk when
+    it starts (``build_disk``). Returns
     the exit status (None for a stopped build), the parsed
     ``run_results.json`` if dbt wrote one in time, and the end of what dbt
     printed.
@@ -1253,7 +1268,8 @@ def build_project(
     memory = build_memory() if memory is None else memory
     profiles = workdir / "profiles"
     profiles.mkdir(parents=True)
-    spill = spill_limit(memory, workdir)
+    disk = build_disk(workdir)
+    spill = min(memory, disk)
     database = workdir / database_file
     (profiles / "profiles.yml").write_text(
         f"{PROFILE_NAME}:\n"
@@ -1309,6 +1325,7 @@ def build_project(
         environment(sandbox) | BUILD_ENVIRONMENT,
         timeout,
         memory,
+        disk,
     )
     run_results = None
     results_file = target / "run_results.json"
@@ -1329,19 +1346,28 @@ def build_memory() -> int:
     return max(BUILD_MEMORY_FLOOR, physical // 2)
 
 
+def build_disk(folder: Path) -> int:
+    """How many bytes a build in ``folder`` may write: half what its disk has free now."""
+    return max(0, shutil.disk_usage(folder).free // BUILD_DISK_SHARE)
+
+
 def spill_limit(memory: int, folder: Path) -> int:
     """How many bytes DuckDB may write to disk in ``folder`` under a ``memory`` limit.
 
-    As much as the memory limit, but never more than half the folder's
-    disk has free now.
+    As much as the memory limit, but never more than a build there may write.
     """
-    return max(0, min(int(memory), shutil.disk_usage(folder).free // SPILL_DISK_SHARE))
+    return max(0, min(int(memory), build_disk(folder)))
 
 
-def limited(command: list[str], memory: int) -> list[str]:
-    """``command`` started with at most ``memory`` bytes of private writable memory."""
+def limited(command: list[str], memory: int, files: int | None = None) -> list[str]:
+    """``command`` started with at most ``memory`` bytes of private writable memory.
+
+    With ``files``, no file it or anything it starts writes can grow past
+    that many bytes.
+    """
     python = os.path.normpath(os.path.abspath(sys.executable))
-    return [python, "-I", "-c", MEMORY_LIMITER, str(int(memory)), *command]
+    size = "-" if files is None else str(max(0, int(files)))
+    return [python, "-I", "-c", MEMORY_LIMITER, str(int(memory)), size, *command]
 
 
 def _build(
@@ -1350,6 +1376,7 @@ def _build(
     env: dict[str, str],
     timeout: float,
     memory: int | None = None,
+    disk: int | None = None,
 ) -> tuple[int | None, str]:
     """Run a build in its own process group; stop the group at the end.
 
@@ -1359,10 +1386,11 @@ def _build(
     stopped at ``timeout``, whatever it left in its group is killed. With
     ``memory``, the build and everything it starts can each use at most
     that many bytes of private memory; an allocation past it fails inside
-    the build.
+    the build. With ``disk`` as well, no file they write can grow past that
+    many bytes; a write past it fails inside the build.
     """
     if memory is not None:
-        command = limited(command, memory)
+        command = limited(command, memory, disk)
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(
             command,
