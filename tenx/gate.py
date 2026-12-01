@@ -100,6 +100,7 @@ import math
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,10 @@ BUILD_TIMEOUT_SECONDS = 20 * 60.0
 OUTPUT_LIMIT = 256 * 1024
 # How long the gate waits for a stopped build's processes to exit.
 GROUP_EXIT_SECONDS = 10.0
+# A build that makes more files than this in its work folder is stopped: it
+# bounds how long each look takes, and keeps a build from using up the
+# disk's file entries with empty files.
+WORK_FOLDER_ENTRIES = 100_000
 # How much memory one dbt build may use: half the computer's memory, so a
 # model that takes memory without end fails the build rather than the
 # computer, and never less than this, so builds work on a small computer.
@@ -1419,6 +1424,51 @@ def _build(
     if code is None:
         output += f"\nthe gate stopped the build after {timeout:g} seconds\n"
     return code, output
+
+
+def written(folder: Path) -> int | None:
+    """How many bytes the files and folders under ``folder`` take on disk.
+
+    What each really takes (a sparse file only its written parts), a file
+    with several names once, links not followed. None when there are more
+    than ``WORK_FOLDER_ENTRIES`` of them.
+    """
+    total = 0
+    entries = 0
+    seen: set[tuple[int, int]] = set()
+    folders = [folder]
+    while folders:
+        try:
+            listing = os.scandir(folders.pop())
+        except OSError:
+            continue
+        with listing:
+            for entry in listing:
+                entries += 1
+                if entries > WORK_FOLDER_ENTRIES:
+                    return None
+                try:
+                    found = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if found.st_nlink > 1 and not stat.S_ISDIR(found.st_mode):
+                    if (found.st_dev, found.st_ino) in seen:
+                        continue
+                    seen.add((found.st_dev, found.st_ino))
+                total += found.st_blocks * 512
+                if stat.S_ISDIR(found.st_mode):
+                    folders.append(Path(entry.path))
+    return total
+
+
+def size_text(count: int) -> str:
+    """``count`` bytes in the largest binary unit that keeps it at least 1."""
+    value, unit = float(count), "bytes"
+    for larger in ("KiB", "MiB", "GiB", "TiB"):
+        if value < 1024:
+            break
+        value, unit = value / 1024, larger
+    return f"{value:.1f}".removesuffix(".0") + f" {unit}"
 
 
 def _wait_for_group(group: int, limit: float = GROUP_EXIT_SECONDS) -> None:
