@@ -163,8 +163,8 @@ and prints a warning. See [Security](security.md).
 
 Each build is stopped if it is still running after 20 minutes
 (`--build-timeout SECONDS` changes this), together with every process it
-started, and a stopped build fails the `build` check (`dbt build did not
-finish within the gate's time limit and was stopped`); the other checks are
+started, and a stopped build fails the `build` check (`dbt build was
+stopped by the gate before it finished`, followed by the reason); the other checks are
 then skipped. A process a build starts and leaves running is stopped when
 the build ends, and only the last 256 KiB of what a build prints is read
 back. Graph runs use the 20-minute limit.
@@ -180,6 +180,13 @@ writes there is capped at the
 build's memory limit and at half the free space on the work folder's disk
 (`max_temp_directory_size`); a query that spills past it fails the build.
 Graph runs use the default.
+
+Each build may write at most half the free space on its work folder's disk
+when it starts: no file it writes can grow past that (a write past it fails
+with "File too large"), and the gate looks at the work folder every half
+second and stops a build that has written more than that there in all, or
+made more than 100,000 files (`the gate stopped the build: it wrote more
+than ... to its work folder`).
 
 What to expect is declared in a JSON file that is kept outside the dbt
 project, so the checks cannot be edited by whoever writes the models:

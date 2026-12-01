@@ -15,6 +15,15 @@ Notable changes to this project.
 
 ### Security
 
+- Each dbt build the gate runs may write at most half the free space on its
+  work folder's disk when it starts. A model could write a huge table, or
+  files of its own, until the computer's disk was full. Now no file the
+  build or anything it starts writes can grow past the limit (the write
+  fails with "File too large"), and a build whose work folder grows past it,
+  or holds more than 100,000 files, is stopped and fails `build`. No file
+  the contract's count writes can grow past it either. A build stopped by
+  the gate now says why after "dbt build was stopped by the gate before it
+  finished", rather than always naming the time limit.
 - DuckDB writes at most as much to disk past its memory share as the
   memory limit allows (half the computer's memory, at least 4 GiB, or
   `--build-memory`), and never more than half the free space on the work

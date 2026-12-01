@@ -100,6 +100,7 @@ import math
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,14 @@ BUILD_TIMEOUT_SECONDS = 20 * 60.0
 OUTPUT_LIMIT = 256 * 1024
 # How long the gate waits for a stopped build's processes to exit.
 GROUP_EXIT_SECONDS = 10.0
+# How often the gate looks at how much a running build has written to its
+# work folder. A build that writes many files can pass its disk limit by what
+# it writes in this time before it is stopped; one file cannot pass it.
+DISK_CHECK_SECONDS = 0.5
+# A build that makes more files than this in its work folder is stopped: it
+# bounds how long each look takes, and keeps a build from using up the
+# disk's file entries with empty files.
+WORK_FOLDER_ENTRIES = 100_000
 # How much memory one dbt build may use: half the computer's memory, so a
 # model that takes memory without end fails the build rather than the
 # computer, and never less than this, so builds work on a small computer.
@@ -165,11 +174,12 @@ BUILD_MEMORY_FLOOR = 4 * GIB
 # writes its work to disk rather than failing at the build's limit, and it
 # still needs room outside it (its limit covers only its buffer manager).
 DUCKDB_SHARE = 4
-# What DuckDB writes to disk past its memory limit: at most as much as the
-# build may hold in memory, and never more than this share of the free space
-# on the work folder's disk, so a query that spills without end fails rather
-# than filling the computer's disk. DuckDB's own default is 90% of it.
-SPILL_DISK_SHARE = 2
+# How much one dbt build may write to disk: this share of the free space on
+# its work folder's disk when it starts, so a model that writes without end
+# (a huge table, or files of its own) fails rather than filling the
+# computer's disk. What DuckDB writes past its memory limit is held to the
+# smaller of this and the memory limit; DuckDB's own default is 90% of it.
+BUILD_DISK_SHARE = 2
 # Started in front of a build: lower the limit on its private writable
 # memory (RLIMIT_DATA: heap, anonymous mappings and thread stacks), then
 # become the build. Every process it starts inherits the limit, inside a
@@ -183,17 +193,29 @@ SPILL_DISK_SHARE = 2
 # query's mappings reached twice what it held, enough to fail under the
 # limit. Told not to keep them, it unmaps them, so the limit counts what
 # DuckDB uses. Options already set are read after ours, so they still apply.
+#
+# Given a size for files too (RLIMIT_FSIZE), no file the build writes can
+# grow past it. The signal sent at the limit is ignored, and stays ignored in
+# every program the build starts, so the write fails with "File too large"
+# inside the build rather than ending the process that made it.
 MEMORY_LIMITER = """\
-import os, resource, sys
+import os, resource, signal, sys
 
-limit = int(sys.argv[1])
-hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
-if hard != resource.RLIM_INFINITY:
-    limit = min(limit, hard)
-resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+
+def lower(kind, limit):
+    hard = resource.getrlimit(kind)[1]
+    if hard != resource.RLIM_INFINITY:
+        limit = min(limit, hard)
+    resource.setrlimit(kind, (limit, limit))
+
+
+lower(resource.RLIMIT_DATA, int(sys.argv[1]))
+if sys.argv[2] != "-":
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    lower(resource.RLIMIT_FSIZE, int(sys.argv[2]))
 conf = os.environ.get("DUCKDB_JE_MALLOC_CONF")
 os.environ["DUCKDB_JE_MALLOC_CONF"] = "retain:false" + ("," + conf if conf else "")
-os.execvp(sys.argv[2], sys.argv[2:])
+os.execvp(sys.argv[3], sys.argv[3:])
 """
 EXAMPLES = 3
 MODEL_FIELDS = {"name", "key", "source", "exclusions", "totals", "expected"}
@@ -1093,7 +1115,7 @@ def check_build(
     if run_results is None:
         tail = "\n".join(output.strip().splitlines()[-OUTPUT_TAIL:])
         detail = (
-            "dbt build did not finish within the gate's time limit and was stopped"
+            "dbt build was stopped by the gate before it finished"
             if exit_code is None
             else f"dbt build exited {exit_code} and recorded no results"
         )
@@ -1241,7 +1263,10 @@ def build_project(
     The build and each process it starts can use at most ``memory`` bytes
     of private memory (by default half the computer's memory, at least
     4 GiB), and DuckDB is told to keep within a quarter of that and to
-    write at most ``spill_limit`` bytes of its work to disk. Returns
+    write at most ``spill_limit`` bytes of its work to disk. No file the
+    build writes can grow past half the free space on workdir's disk when
+    it starts (``build_disk``), and a build whose writes in workdir pass
+    that in all is stopped. Returns
     the exit status (None for a stopped build), the parsed
     ``run_results.json`` if dbt wrote one in time, and the end of what dbt
     printed.
@@ -1253,7 +1278,8 @@ def build_project(
     memory = build_memory() if memory is None else memory
     profiles = workdir / "profiles"
     profiles.mkdir(parents=True)
-    spill = spill_limit(memory, workdir)
+    disk = build_disk(workdir)
+    spill = min(memory, disk)
     database = workdir / database_file
     (profiles / "profiles.yml").write_text(
         f"{PROFILE_NAME}:\n"
@@ -1309,6 +1335,8 @@ def build_project(
         environment(sandbox) | BUILD_ENVIRONMENT,
         timeout,
         memory,
+        disk,
+        workdir,
     )
     run_results = None
     results_file = target / "run_results.json"
@@ -1329,19 +1357,28 @@ def build_memory() -> int:
     return max(BUILD_MEMORY_FLOOR, physical // 2)
 
 
+def build_disk(folder: Path) -> int:
+    """How many bytes a build in ``folder`` may write: half what its disk has free now."""
+    return max(0, shutil.disk_usage(folder).free // BUILD_DISK_SHARE)
+
+
 def spill_limit(memory: int, folder: Path) -> int:
     """How many bytes DuckDB may write to disk in ``folder`` under a ``memory`` limit.
 
-    As much as the memory limit, but never more than half the folder's
-    disk has free now.
+    As much as the memory limit, but never more than a build there may write.
     """
-    return max(0, min(int(memory), shutil.disk_usage(folder).free // SPILL_DISK_SHARE))
+    return max(0, min(int(memory), build_disk(folder)))
 
 
-def limited(command: list[str], memory: int) -> list[str]:
-    """``command`` started with at most ``memory`` bytes of private writable memory."""
+def limited(command: list[str], memory: int, files: int | None = None) -> list[str]:
+    """``command`` started with at most ``memory`` bytes of private writable memory.
+
+    With ``files``, no file it or anything it starts writes can grow past
+    that many bytes.
+    """
     python = os.path.normpath(os.path.abspath(sys.executable))
-    return [python, "-I", "-c", MEMORY_LIMITER, str(int(memory)), *command]
+    size = "-" if files is None else str(max(0, int(files)))
+    return [python, "-I", "-c", MEMORY_LIMITER, str(int(memory)), size, *command]
 
 
 def _build(
@@ -1350,6 +1387,8 @@ def _build(
     env: dict[str, str],
     timeout: float,
     memory: int | None = None,
+    disk: int | None = None,
+    workspace: Path | None = None,
 ) -> tuple[int | None, str]:
     """Run a build in its own process group; stop the group at the end.
 
@@ -1359,10 +1398,15 @@ def _build(
     stopped at ``timeout``, whatever it left in its group is killed. With
     ``memory``, the build and everything it starts can each use at most
     that many bytes of private memory; an allocation past it fails inside
-    the build.
+    the build. With ``disk`` as well, no file they write can grow past that
+    many bytes; a write past it fails inside the build. With ``workspace``
+    too, a build whose writes there grow past ``disk`` bytes in all, or that
+    makes more than ``WORK_FOLDER_ENTRIES`` files there, is stopped.
     """
     if memory is not None:
-        command = limited(command, memory)
+        command = limited(command, memory, disk)
+    watch = memory is not None and disk is not None and workspace is not None
+    before = (written(workspace) or 0) if watch else 0
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(
             command,
@@ -1373,11 +1417,30 @@ def _build(
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        code: int | None
+        code: int | None = None
+        stop = f"the gate stopped the build after {timeout:g} seconds"
+        deadline = time.monotonic() + timeout
         try:
-            code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            code = None
+            while (left := deadline - time.monotonic()) > 0:
+                try:
+                    code = process.wait(timeout=min(left, DISK_CHECK_SECONDS) if watch else left)
+                    break
+                except subprocess.TimeoutExpired:
+                    if not watch:
+                        continue
+                    now = written(workspace)
+                    if now is None:
+                        stop = (
+                            f"the gate stopped the build: it made more than "
+                            f"{WORK_FOLDER_ENTRIES:,} files in its work folder"
+                        )
+                        break
+                    if now - before > disk:
+                        stop = (
+                            f"the gate stopped the build: it wrote more than "
+                            f"{size_text(disk)} to its work folder"
+                        )
+                        break
         finally:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -1389,8 +1452,53 @@ def _build(
         out.seek(max(0, size - OUTPUT_LIMIT))
         output = out.read().decode("utf-8", "replace")
     if code is None:
-        output += f"\nthe gate stopped the build after {timeout:g} seconds\n"
+        output += f"\n{stop}\n"
     return code, output
+
+
+def written(folder: Path) -> int | None:
+    """How many bytes the files and folders under ``folder`` take on disk.
+
+    What each really takes (a sparse file only its written parts), a file
+    with several names once, links not followed. None when there are more
+    than ``WORK_FOLDER_ENTRIES`` of them.
+    """
+    total = 0
+    entries = 0
+    seen: set[tuple[int, int]] = set()
+    folders = [folder]
+    while folders:
+        try:
+            listing = os.scandir(folders.pop())
+        except OSError:
+            continue
+        with listing:
+            for entry in listing:
+                entries += 1
+                if entries > WORK_FOLDER_ENTRIES:
+                    return None
+                try:
+                    found = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if found.st_nlink > 1 and not stat.S_ISDIR(found.st_mode):
+                    if (found.st_dev, found.st_ino) in seen:
+                        continue
+                    seen.add((found.st_dev, found.st_ino))
+                total += found.st_blocks * 512
+                if stat.S_ISDIR(found.st_mode):
+                    folders.append(Path(entry.path))
+    return total
+
+
+def size_text(count: int) -> str:
+    """``count`` bytes in the largest binary unit that keeps it at least 1."""
+    value, unit = float(count), "bytes"
+    for larger in ("KiB", "MiB", "GiB", "TiB"):
+        if value < 1024:
+            break
+        value, unit = value / 1024, larger
+    return f"{value:.1f}".removesuffix(".0") + f" {unit}"
 
 
 def _wait_for_group(group: int, limit: float = GROUP_EXIT_SECONDS) -> None:

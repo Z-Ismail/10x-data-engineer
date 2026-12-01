@@ -172,7 +172,7 @@ class KeptRows:
 class BuildResult:
     """What one build of a project gave: its exit status, results and output.
 
-    The exit status is None for a build stopped at its time limit.
+    The exit status is None for a build stopped at its time or disk limit.
     """
 
     exit_code: int | None
