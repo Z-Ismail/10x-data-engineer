@@ -144,9 +144,7 @@ class BuildProcessTest(unittest.TestCase):
         (result,) = results
         self.assertEqual(result.status, FAIL)
         self.assertTrue(
-            result.detail.startswith(
-                "dbt build did not finish within the gate's time limit and was stopped\n"
-            ),
+            result.detail.startswith("dbt build was stopped by the gate before it finished\n"),
             result.detail,
         )
         self.assertIn("after 9 seconds", result.detail)
@@ -220,7 +218,10 @@ class HangingProjectTest(unittest.TestCase):
         self.assertTrue(gone(self.token))
         build = [result for result in results if result.check == "build"]
         self.assertTrue(build and all(result.status == FAIL for result in build))
-        self.assertIn("time limit", build[0].detail)
+        self.assertTrue(
+            build[0].detail.endswith("\nthe gate stopped the build after 20 seconds"),
+            build[0].detail,
+        )
         others = [result for result in results if result.check != "build"]
         self.assertTrue(others and all(result.status == SKIP for result in others))
 
@@ -250,7 +251,8 @@ class CommandLineTest(unittest.TestCase):
         code, printed, _ = self.main(project, "--build-timeout", "15")
         self.assertEqual(code, 1, printed)
         self.assertTrue(printed.startswith("gate: FAIL"), printed)
-        self.assertIn("did not finish within the gate's time limit", printed)
+        self.assertIn("stopped by the gate before it finished", printed)
+        self.assertIn("the gate stopped the build after 15 seconds", printed)
         self.assertTrue(gone(self.token))
 
     def test_the_limit_reaches_the_gate(self):

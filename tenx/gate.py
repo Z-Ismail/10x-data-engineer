@@ -157,6 +157,10 @@ BUILD_TIMEOUT_SECONDS = 20 * 60.0
 OUTPUT_LIMIT = 256 * 1024
 # How long the gate waits for a stopped build's processes to exit.
 GROUP_EXIT_SECONDS = 10.0
+# How often the gate looks at how much a running build has written to its
+# work folder. A build that writes many files can pass its disk limit by what
+# it writes in this time before it is stopped; one file cannot pass it.
+DISK_CHECK_SECONDS = 0.5
 # A build that makes more files than this in its work folder is stopped: it
 # bounds how long each look takes, and keeps a build from using up the
 # disk's file entries with empty files.
@@ -1111,7 +1115,7 @@ def check_build(
     if run_results is None:
         tail = "\n".join(output.strip().splitlines()[-OUTPUT_TAIL:])
         detail = (
-            "dbt build did not finish within the gate's time limit and was stopped"
+            "dbt build was stopped by the gate before it finished"
             if exit_code is None
             else f"dbt build exited {exit_code} and recorded no results"
         )
@@ -1261,7 +1265,8 @@ def build_project(
     4 GiB), and DuckDB is told to keep within a quarter of that and to
     write at most ``spill_limit`` bytes of its work to disk. No file the
     build writes can grow past half the free space on workdir's disk when
-    it starts (``build_disk``). Returns
+    it starts (``build_disk``), and a build whose writes in workdir pass
+    that in all is stopped. Returns
     the exit status (None for a stopped build), the parsed
     ``run_results.json`` if dbt wrote one in time, and the end of what dbt
     printed.
@@ -1331,6 +1336,7 @@ def build_project(
         timeout,
         memory,
         disk,
+        workdir,
     )
     run_results = None
     results_file = target / "run_results.json"
@@ -1382,6 +1388,7 @@ def _build(
     timeout: float,
     memory: int | None = None,
     disk: int | None = None,
+    workspace: Path | None = None,
 ) -> tuple[int | None, str]:
     """Run a build in its own process group; stop the group at the end.
 
@@ -1392,10 +1399,14 @@ def _build(
     ``memory``, the build and everything it starts can each use at most
     that many bytes of private memory; an allocation past it fails inside
     the build. With ``disk`` as well, no file they write can grow past that
-    many bytes; a write past it fails inside the build.
+    many bytes; a write past it fails inside the build. With ``workspace``
+    too, a build whose writes there grow past ``disk`` bytes in all, or that
+    makes more than ``WORK_FOLDER_ENTRIES`` files there, is stopped.
     """
     if memory is not None:
         command = limited(command, memory, disk)
+    watch = memory is not None and disk is not None and workspace is not None
+    before = (written(workspace) or 0) if watch else 0
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(
             command,
@@ -1406,11 +1417,30 @@ def _build(
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        code: int | None
+        code: int | None = None
+        stop = f"the gate stopped the build after {timeout:g} seconds"
+        deadline = time.monotonic() + timeout
         try:
-            code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            code = None
+            while (left := deadline - time.monotonic()) > 0:
+                try:
+                    code = process.wait(timeout=min(left, DISK_CHECK_SECONDS) if watch else left)
+                    break
+                except subprocess.TimeoutExpired:
+                    if not watch:
+                        continue
+                    now = written(workspace)
+                    if now is None:
+                        stop = (
+                            f"the gate stopped the build: it made more than "
+                            f"{WORK_FOLDER_ENTRIES:,} files in its work folder"
+                        )
+                        break
+                    if now - before > disk:
+                        stop = (
+                            f"the gate stopped the build: it wrote more than "
+                            f"{size_text(disk)} to its work folder"
+                        )
+                        break
         finally:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -1422,7 +1452,7 @@ def _build(
         out.seek(max(0, size - OUTPUT_LIMIT))
         output = out.read().decode("utf-8", "replace")
     if code is None:
-        output += f"\nthe gate stopped the build after {timeout:g} seconds\n"
+        output += f"\n{stop}\n"
     return code, output
 
 
