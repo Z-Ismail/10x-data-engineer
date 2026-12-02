@@ -519,9 +519,17 @@ class Bubblewrap:
             else "the agents not from abstract sockets outside by Landlock (needs Linux 6.12 "
             "or later)"
         )
+        if self.memory_folder_size is None:
+            memory = (
+                "their temporary folders in memory are not size-limited (needs bubblewrap "
+                "0.7.0 or later, not setuid)"
+            )
+        else:
+            mib = self.memory_folder_size // 1024**2
+            memory = f"each of their temporary folders in memory holds at most {mib} MiB"
         return (
             "bubblewrap: the agents and the gate's builds see only their own folder "
-            f"and the files their work needs; {unix}, and {abstract}"
+            f"and the files their work needs; {unix}, and {abstract}; {memory}"
         )
 
 
@@ -596,6 +604,7 @@ def default_sandbox(unisolated: bool = False, platform: str | None = None) -> Sa
         executable,
         scope_abstract_sockets=landlock_abi() >= LANDLOCK_SCOPE_ABI,
         unix_socket_filter=seccomp.unix_socket_filter(machine()),
+        memory_folder_size=memory_folder_size() if sizes_folders(executable) else None,
     )
     check(sandbox)
     return sandbox

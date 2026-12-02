@@ -16,6 +16,7 @@ from test_gate_sandbox import needs_sandbox
 from tenx.sandbox import (
     MEMORY_FOLDER_FLOOR,
     Mounts,
+    SandboxError,
     default_sandbox,
     memory_folder_size,
     python_folders,
@@ -161,3 +162,62 @@ class RealSandboxTest(unittest.TestCase):
             self.assertEqual(found[folder], "wrote 16 MiB", folder)
         for folder in list(found)[4:7]:
             self.assertEqual(found[folder], "EROFS", folder)
+
+
+# Stands in for bubblewrap: answers --help, and otherwise exits as asked.
+FAKE_BWRAP = """#!/bin/sh
+if [ "$1" = --help ]; then
+  printf '%s\\n' {help!r}
+  exit 0
+fi
+{run}
+"""
+SIZE_HELP = "    --size BYTES                 Set size of next argument (only for --tmpfs)"
+REFUSES_SIZE = (
+    'for a in "$@"; do [ "$a" = --size ] && echo "bwrap: Invalid size" >&2 && exit 1; done\nexit 0'
+)
+
+
+class DefaultSandboxSizesTest(unittest.TestCase):
+    def sandbox(self, help_text: str, run: str = "exit 0"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        program = Path(tmp.name) / "bwrap"
+        program.write_text(FAKE_BWRAP.format(help=help_text, run=run), encoding="utf-8")
+        program.chmod(program.stat().st_mode | stat.S_IXUSR)
+        with (
+            mock.patch("tenx.sandbox.which", return_value=str(program)),
+            mock.patch("tenx.sandbox.landlock_abi", return_value=0),
+            mock.patch("tenx.sandbox.seccomp.unix_socket_filter", return_value=None),
+            fake_memory(8 * GIB),
+        ):
+            return default_sandbox(platform="linux")
+
+    def test_sized_where_bubblewrap_can(self):
+        sandbox = self.sandbox(SIZE_HELP)
+        self.assertEqual(sandbox.memory_folder_size, 512 * 1024**2)
+        self.assertTrue(
+            sandbox.describe().endswith(
+                "; each of their temporary folders in memory holds at most 512 MiB"
+            )
+        )
+
+    def test_unsized_on_an_older_bubblewrap_and_the_report_says_so(self):
+        sandbox = self.sandbox("    --tmpfs DEST                 Mount new tmpfs on DEST")
+        self.assertIsNone(sandbox.memory_folder_size)
+        self.assertTrue(
+            sandbox.describe().endswith(
+                "; their temporary folders in memory are not size-limited (needs bubblewrap "
+                "0.7.0 or later, not setuid)"
+            )
+        )
+        with tempfile.TemporaryDirectory() as work:
+            arguments = sandbox.command(["true"], Mounts(workspace=Path(work)))
+        self.assertNotIn("--size", arguments)
+        self.assertIn("--remount-ro", arguments)
+
+    def test_a_bubblewrap_that_lists_size_but_fails_with_it_is_refused_at_start_up(self):
+        with self.assertRaisesRegex(
+            SandboxError, r"cannot set up a sandbox here \(bwrap: Invalid size\)"
+        ):
+            self.sandbox(SIZE_HELP, run=REFUSES_SIZE)
