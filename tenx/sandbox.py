@@ -53,6 +53,13 @@ SOCKET_FOLDERS = (SOCKETS_FOLDER, Path("/var/run"))
 # Except the ones that only answer name lookups, which can need them.
 KEPT_SOCKETS = (Path("/run/systemd/resolve"), Path("/run/nscd"))
 CHECK_SECONDS = 30
+# Every empty folder the sandbox makes is held in memory, and by default each
+# may grow to half the computer's memory, outside every limit on a process's
+# own memory. The folders a program may write to (the home folder, /tmp,
+# /var/tmp and /dev/shm) each get a sixteenth, so the four hold a quarter at
+# most; the ones that only hide something are read-only.
+MEMORY_FOLDER_SHARE = 16
+MEMORY_FOLDER_FLOOR = 256 * 1024**2
 # A socket bound to an abstract name has no file to cover: it belongs to the
 # network, which agents share with the computer. Landlock (Linux 6.12 and
 # later, its ABI 6) can keep a process and its children from connecting to
@@ -264,6 +271,37 @@ def landlock_abi() -> int:
     except (OSError, AttributeError):
         return 0
     return max(int(version), 0)
+
+
+def memory_folder_size() -> int:
+    """Bytes each writable in-memory folder may hold: a sixteenth of the memory, at least 256 MiB."""
+    try:
+        physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError):
+        physical = 0
+    return max(MEMORY_FOLDER_FLOOR, physical // MEMORY_FOLDER_SHARE)
+
+
+def sizes_folders(executable: str) -> bool:
+    """Whether this bubblewrap can size the folders it makes in memory.
+
+    ``--size`` arrived in bubblewrap 0.7.0 and is refused when bubblewrap is
+    installed setuid.
+    """
+    try:
+        if os.stat(executable).st_mode & stat.S_ISUID:
+            return False
+        shown = subprocess.run(
+            [executable, "--help"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=CHECK_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(line.split()[:1] == ["--size"] for line in shown.stdout.splitlines())
 
 
 def _inside(path: Path, folder: Path) -> bool:
