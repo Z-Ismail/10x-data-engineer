@@ -59,14 +59,18 @@ class SocketMasksTest(unittest.TestCase):
         return path
 
     def sandbox(self, **changes) -> Bubblewrap:
-        values = {"home": self.home, "scratch": (), "sockets": (self.run_folder,)}
+        values = {"home": self.home, "scratch": (), "covered": (), "sockets": (self.run_folder,)}
         values.update(changes)
         return Bubblewrap("bwrap", **values)
 
     def masks(self, sandbox=None, **mounts) -> list[str]:
         sandbox = sandbox or self.sandbox()
         arguments = options(sandbox.command(["claude"], Mounts(workspace=self.work, **mounts)))
-        return arguments[arguments.index("/proc") + 1 :]
+        arguments = arguments[arguments.index("/proc") + 1 :]
+        # Which covers are made read-only is tested on its own.
+        while "--remount-ro" in arguments:
+            del arguments[arguments.index("--remount-ro") : arguments.index("--remount-ro") + 2]
+        return arguments
 
     def test_a_socket_in_its_own_folder_empties_the_folder(self):
         run = self.run_folder
@@ -86,6 +90,15 @@ class SocketMasksTest(unittest.TestCase):
                 "--chdir", str(self.work),
             ],
         )  # fmt: skip
+
+    def test_the_emptied_folders_are_made_read_only(self):
+        run = self.run_folder
+        self.socket(run / "docker" / "docker.sock")
+        self.socket(run / "agent.sock")
+        arguments = options(self.sandbox().command(["claude"], Mounts(workspace=self.work)))
+        remounted = [arguments[i + 1] for i, a in enumerate(arguments) if a == "--remount-ro"]
+        self.assertEqual(remounted, ["/dev", str(run / "docker")])
+        self.assertGreater(arguments.index("--remount-ro"), arguments.index("--bind"))
 
     def test_a_socket_straight_in_the_folder_is_covered_by_an_empty_file(self):
         docker = self.socket(self.run_folder / "docker.sock")
@@ -128,7 +141,7 @@ class SocketMasksTest(unittest.TestCase):
     def test_a_socket_already_in_an_emptied_folder_needs_nothing_more(self):
         self.socket(self.run_folder / "user" / "1000" / "bus")
         (self.run_folder / "agent.sock").symlink_to(self.socket(self.home / "agent.sock"))
-        sandbox = self.sandbox(scratch=(self.run_folder / "user",))
+        sandbox = self.sandbox(covered=(self.run_folder / "user",))
         self.assertEqual(
             self.masks(sandbox)[:5],
             ["--tmpfs", str(self.home), "--tmpfs", str(self.run_folder / "user"), "--bind"],

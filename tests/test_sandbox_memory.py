@@ -1,14 +1,26 @@
 """Size limits on the sandbox's in-memory folders."""
 
+import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from tenx.sandbox import MEMORY_FOLDER_FLOOR, memory_folder_size, sizes_folders
+from test_gate_sandbox import needs_sandbox
+
+from tenx.sandbox import (
+    MEMORY_FOLDER_FLOOR,
+    Mounts,
+    default_sandbox,
+    memory_folder_size,
+    python_folders,
+    sizes_folders,
+)
 
 GIB = 1024**3
 
@@ -90,3 +102,62 @@ class SizesFoldersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Tries each in-memory folder inside the sandbox and writes what happened.
+PROBE = """
+import errno, json, multiprocessing, os, sys
+
+found = {}
+for folder in sys.argv[2:]:
+    try:
+        with open(os.path.join(folder, "fill"), "wb") as out:
+            for _ in range(16):
+                out.write(bytes(1024 * 1024))
+        found[folder] = "wrote 16 MiB"
+    except OSError as error:
+        found[folder] = errno.errorcode[error.errno]
+    if os.path.exists(os.path.join(folder, "fill")):
+        os.remove(os.path.join(folder, "fill"))
+with open("/dev/null", "w") as null:
+    null.write("still a device")
+lock = multiprocessing.Lock()
+lock.acquire()
+found["semaphore"] = "ok"
+with open(sys.argv[1], "w") as report:
+    json.dump(found, report)
+"""
+
+
+@needs_sandbox
+class RealSandboxTest(unittest.TestCase):
+    """The folders in the real sandbox, sized at 8 MiB so a 16 MiB write cannot fit."""
+
+    def run_probe(self, size: int | None) -> dict:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        home, work, hidden, covered = (root / name for name in ("home", "w", "secret", "run"))
+        for folder in (home, work, hidden, covered):
+            folder.mkdir()
+        sandbox = replace(default_sandbox(), home=home, covered=(covered,), memory_folder_size=size)
+        folders = [str(home), "/tmp", "/var/tmp", "/dev/shm", "/dev", str(hidden), str(covered)]
+        command = [sys.executable, "-I", "-c", PROBE, str(work / "found.json"), *folders]
+        mounts = Mounts(workspace=work, hidden=(hidden,), read_only=python_folders())
+        subprocess.run(sandbox.command(command, mounts), check=True, timeout=60)
+        return json.loads((work / "found.json").read_text(encoding="utf-8"))
+
+    def test_writable_folders_are_full_at_their_size_and_covers_are_read_only(self):
+        found = self.run_probe(8 * 1024**2)
+        for folder in list(found)[:4]:
+            self.assertEqual(found[folder], "ENOSPC", folder)
+        for folder in list(found)[4:7]:
+            self.assertEqual(found[folder], "EROFS", folder)
+        self.assertEqual(found["semaphore"], "ok")
+
+    def test_without_a_size_the_writable_folders_take_more(self):
+        found = self.run_probe(None)
+        for folder in list(found)[:4]:
+            self.assertEqual(found[folder], "wrote 16 MiB", folder)
+        for folder in list(found)[4:7]:
+            self.assertEqual(found[folder], "EROFS", folder)

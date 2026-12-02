@@ -70,7 +70,7 @@ class HiddenPathsTest(unittest.TestCase):
         cls.secret.write_text('{"cause": "row filter"}\n')
         executable = bubblewrap().executable
         # Not told to hide the temporary folders, so the test's files are visible.
-        cls.sandbox = Bubblewrap(executable, home=root / "home", scratch=())
+        cls.sandbox = Bubblewrap(executable, home=root / "home", scratch=(), covered=())
         (root / "home").mkdir()
 
     @classmethod

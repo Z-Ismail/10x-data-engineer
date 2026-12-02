@@ -88,7 +88,7 @@ def mounted(arguments: list[str]) -> list[tuple[str, ...]]:
         if flag in ("--bind", "--ro-bind"):
             found.append((flag, items[index + 1], items[index + 2]))
             index += 3
-        elif flag in ("--tmpfs", "--dev", "--proc", "--chdir"):
+        elif flag in ("--tmpfs", "--dev", "--proc", "--chdir", "--size", "--remount-ro"):
             found.append((flag, items[index + 1]))
             index += 2
         else:
@@ -133,6 +133,7 @@ class BubblewrapCommandTest(unittest.TestCase):
         self.assertEqual(arguments[arguments.index("--") + 1 :], ["claude", "-p", "x"])
         scratch = [("--tmpfs", path) for path in ("/tmp", "/var/tmp", "/run/user")]
         scratch = [mount for mount in scratch if Path(mount[1]).is_dir()]
+        user = [("--remount-ro", "/run/user")] if Path("/run/user").is_dir() else []
         # Shallowest first, so that a deeper folder is hidden on top of its parent;
         # then the folders put back, also shallowest first.
         self.assertEqual(
@@ -140,6 +141,7 @@ class BubblewrapCommandTest(unittest.TestCase):
             [
                 ("--ro-bind", "/", "/"),
                 ("--dev", "/dev"),
+                ("--tmpfs", "/dev/shm"),
                 ("--proc", "/proc"),
                 *sorted(
                     [("--tmpfs", str(self.home))] + scratch,
@@ -150,6 +152,12 @@ class BubblewrapCommandTest(unittest.TestCase):
                 ("--ro-bind", str(self.raw), str(self.raw)),
                 ("--ro-bind", str(self.plugin), str(self.plugin)),
                 ("--bind", str(self.project), str(self.project)),
+                # Then every in-memory folder that only covers, and /dev,
+                # made read-only.
+                ("--remount-ro", "/dev"),
+                *user,
+                ("--remount-ro", str(self.repo)),
+                ("--remount-ro", str(self.out)),
                 ("--unshare-pid",),
                 ("--die-with-parent",),
                 ("--chdir", str(self.project)),
@@ -174,7 +182,13 @@ class BubblewrapCommandTest(unittest.TestCase):
         answers.mkdir()
         arguments = self.sandbox.command(["true"], self.mounts(hidden=(self.repo, answers)))
         found = mounted(arguments)
-        self.assertEqual(found[-4], ("--tmpfs", str(answers)))
+        self.assertEqual(
+            found[-5:-3], [("--remount-ro", str(self.repo)), ("--remount-ro", str(answers))]
+        )
+        # Emptied with the hidden folders, and again after the folder put back.
+        cover = len(found) - 1 - found[::-1].index(("--tmpfs", str(answers)))
+        self.assertGreater(cover, found.index(("--ro-bind", *[str(self.raw)] * 2)))
+        self.assertTrue(all(flag == "--remount-ro" for flag, *_ in found[cover + 1 : -4]))
 
     def test_a_hidden_path_outside_every_hidden_folder_is_still_hidden(self):
         elsewhere = self.root / "elsewhere"
@@ -194,9 +208,12 @@ class BubblewrapCommandTest(unittest.TestCase):
         elsewhere.mkdir()
         secret = elsewhere / "gate.json"
         secret.write_text("{}", encoding="utf-8")
-        sandbox = Bubblewrap("bwrap", home=self.home, scratch=())
+        sandbox = Bubblewrap("bwrap", home=self.home, scratch=(), covered=())
         arguments = sandbox.command(["true"], self.mounts(hidden=(self.repo, self.out, secret)))
-        self.assertEqual(mounted(arguments)[-4], ("--ro-bind", os.devnull, str(secret)))
+        found = mounted(arguments)
+        cover = found.index(("--ro-bind", os.devnull, str(secret)))
+        self.assertTrue(all(flag == "--remount-ro" for flag, *_ in found[cover + 1 : -3]))
+        self.assertGreater(cover, found.index(("--bind", *[str(self.project)] * 2)))
 
     def test_offline_the_command_has_its_own_network_and_no_system_sockets(self):
         arguments = self.sandbox.command(["dbt"], self.mounts(network=False))
@@ -253,7 +270,7 @@ class BubblewrapCommandTest(unittest.TestCase):
         # Under the read-only root it would otherwise stay read-only.
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()
-        sandbox = Bubblewrap("bwrap", home=self.home, scratch=())
+        sandbox = Bubblewrap("bwrap", home=self.home, scratch=(), covered=())
         arguments = sandbox.command(["true"], self.mounts(writable=(elsewhere,)))
         self.assertIn(("--bind", str(elsewhere), str(elsewhere)), mounted(arguments))
 

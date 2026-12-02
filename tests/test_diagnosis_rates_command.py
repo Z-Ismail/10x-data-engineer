@@ -160,7 +160,7 @@ class SandboxedRunnerTest(unittest.TestCase):
         other.write_text("another run's diagnosis\n")
         # The control's bed and folder do not exist, which a run must accept.
         (root / "home").mkdir()
-        sandbox = Bubblewrap(bubblewrap().executable, home=root / "home", scratch=())
+        sandbox = Bubblewrap(bubblewrap().executable, home=root / "home", scratch=(), covered=())
         claude = program(root / "bin", PROBE)
         project = min((bed / "projects").iterdir())
         seen = {}
