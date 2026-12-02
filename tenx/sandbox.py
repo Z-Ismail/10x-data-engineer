@@ -38,9 +38,12 @@ from tenx import seccomp
 BWRAP_INSTALL = (
     "sudo apt install bubblewrap (Debian, Ubuntu) or sudo dnf install bubblewrap (Fedora)"
 )
-# Folders every sandbox hides, as well as the home folder. /run/user holds
-# the user's own sockets, such as an ssh agent's.
-SCRATCH_FOLDERS = (Path("/tmp"), Path("/var/tmp"), Path("/run/user"))
+# Folders every sandbox empties, as well as the home folder; programs may
+# write to them, and what they write vanishes with the sandbox.
+SCRATCH_FOLDERS = (Path("/tmp"), Path("/var/tmp"))
+# Folders every sandbox hides behind an empty read-only folder. /run/user
+# holds the user's own sockets, such as an ssh agent's.
+COVERED_FOLDERS = (Path("/run/user"),)
 # Where the system keeps its sockets, such as Docker's and the D-Bus system
 # bus. A socket file stays reachable through a read-only mount and from
 # another network namespace, so a process cut off from the network is not
@@ -53,6 +56,13 @@ SOCKET_FOLDERS = (SOCKETS_FOLDER, Path("/var/run"))
 # Except the ones that only answer name lookups, which can need them.
 KEPT_SOCKETS = (Path("/run/systemd/resolve"), Path("/run/nscd"))
 CHECK_SECONDS = 30
+# Every empty folder the sandbox makes is held in memory, and by default each
+# may grow to half the computer's memory, outside every limit on a process's
+# own memory. The folders a program may write to (the home folder, /tmp,
+# /var/tmp and /dev/shm) each get a sixteenth, so the four hold a quarter at
+# most; the ones that only hide something are read-only.
+MEMORY_FOLDER_SHARE = 16
+MEMORY_FOLDER_FLOOR = 256 * 1024**2
 # A socket bound to an abstract name has no file to cover: it belongs to the
 # network, which agents share with the computer. Landlock (Linux 6.12 and
 # later, its ABI 6) can keep a process and its children from connecting to
@@ -266,6 +276,37 @@ def landlock_abi() -> int:
     return max(int(version), 0)
 
 
+def memory_folder_size() -> int:
+    """Bytes each writable in-memory folder may hold: a sixteenth of the memory, at least 256 MiB."""
+    try:
+        physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError):
+        physical = 0
+    return max(MEMORY_FOLDER_FLOOR, physical // MEMORY_FOLDER_SHARE)
+
+
+def sizes_folders(executable: str) -> bool:
+    """Whether this bubblewrap can size the folders it makes in memory.
+
+    ``--size`` arrived in bubblewrap 0.7.0 and is refused when bubblewrap is
+    installed setuid.
+    """
+    try:
+        if os.stat(executable).st_mode & stat.S_ISUID:
+            return False
+        shown = subprocess.run(
+            [executable, "--help"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=CHECK_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(line.split()[:1] == ["--size"] for line in shown.stdout.splitlines())
+
+
 def _inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
@@ -298,6 +339,7 @@ class Bubblewrap:
     executable: str = "bwrap"
     home: Path = field(default_factory=Path.home)
     scratch: tuple[Path, ...] = SCRATCH_FOLDERS
+    covered: tuple[Path, ...] = COVERED_FOLDERS
     sockets: tuple[Path, ...] = SOCKET_FOLDERS
     kept_sockets: tuple[Path, ...] = KEPT_SOCKETS
     # Keep commands that keep the network from abstract sockets made outside
@@ -309,6 +351,10 @@ class Bubblewrap:
     # socket files the sandbox does not hide and abstract sockets on every
     # kernel; default_sandbox sets it where the machine has a filter.
     unix_socket_filter: bytes | None = None
+    # Bytes each in-memory folder a command may write to can hold (the home
+    # folder, the scratch folders and /dev/shm). None where bubblewrap cannot
+    # size them (before 0.7.0, or setuid); default_sandbox sets it otherwise.
+    memory_folder_size: int | None = None
     name: str = "bubblewrap"
     isolated: bool = True
 
@@ -335,10 +381,13 @@ class Bubblewrap:
         workspace = Path(mounts.workspace).resolve()
         hidden = [Path(path).resolve() for path in mounts.hidden]
         # Hidden folders are replaced by empty ones; files are dealt with last.
+        # Programs may write to the scratch folders; the others only cover.
         scratch = [Path(self.home).resolve(), *self.scratch]
+        covers = list(self.covered)
         if not mounts.network:
-            scratch.append(SOCKETS_FOLDER)
-        masks = scratch + [path for path in hidden if path.is_dir()]
+            covers.append(SOCKETS_FOLDER)
+        kept_apart = scratch + covers
+        masks = kept_apart + [path for path in hidden if path.is_dir()]
         masks = sorted({path for path in masks if path.is_dir()}, key=_order)
         binds = [(workspace, "--bind")]
         binds += [(Path(path).resolve(), "--bind") for path in mounts.writable]
@@ -346,7 +395,7 @@ class Bubblewrap:
         for path, _ in binds:
             if not path.exists():
                 raise SandboxError(f"{path} does not exist, so it cannot be shown to the agent")
-            for masked in scratch:
+            for masked in kept_apart:
                 if _inside(masked, path):
                     raise SandboxError(
                         f"{path} holds {masked}, which the agent must not see; "
@@ -361,12 +410,25 @@ class Bubblewrap:
             if flag == "--bind" or any(_inside(path, masked) for masked in masks)
         ]
         binds.sort(key=lambda bind: _order(bind[0]))
-        arguments = [self.executable, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        arguments = [self.executable, "--ro-bind", "/", "/", "--dev", "/dev"]
+        # /dev/shm is otherwise a folder in /dev's own unsized in-memory folder.
+        arguments += [*self._sized(), "--tmpfs", "/dev/shm", "--proc", "/proc"]
+        # Every in-memory folder that only covers is made read-only once all
+        # is mounted, so nothing can be written to it; /dev as well. A hidden
+        # folder emptied again after a folder put back is made read-only by
+        # the same step, which reaches the last folder mounted at a path.
+        read_only = [Path("/dev")]
         for path in masks:
-            arguments += ["--tmpfs", str(path)]
+            if path in scratch:
+                arguments += [*self._sized(), "--tmpfs", str(path)]
+            else:
+                arguments += ["--tmpfs", str(path)]
+                read_only.append(path)
         if mounts.network:
             for covering in self._socket_masks(masks):
                 arguments += covering
+                if covering[0] == "--tmpfs":
+                    read_only.append(Path(covering[1]))
         for path, flag in binds:
             arguments += [flag, str(path), str(path)]
         for source, target in files:
@@ -385,10 +447,18 @@ class Bubblewrap:
                 arguments += ["--tmpfs", str(path)]
             else:
                 arguments += ["--ro-bind", os.devnull, str(path)]
+        for path in dict.fromkeys(read_only):
+            arguments += ["--remount-ro", str(path)]
         if not mounts.network:
             arguments.append("--unshare-net")
         arguments += ["--unshare-pid", "--die-with-parent", "--chdir", str(workspace), "--"]
         return arguments + list(command)
+
+    def _sized(self) -> list[str]:
+        """What sizes the next in-memory folder, where bubblewrap can."""
+        if self.memory_folder_size is None:
+            return []
+        return ["--size", str(self.memory_folder_size)]
 
     def _socket_masks(self, masks: list[Path]) -> list[list[str]]:
         """What covers each system socket, for a sandbox that keeps the network.
@@ -449,9 +519,17 @@ class Bubblewrap:
             else "the agents not from abstract sockets outside by Landlock (needs Linux 6.12 "
             "or later)"
         )
+        if self.memory_folder_size is None:
+            memory = (
+                "their temporary folders in memory are not size-limited (needs bubblewrap "
+                "0.7.0 or later, not setuid)"
+            )
+        else:
+            mib = self.memory_folder_size // 1024**2
+            memory = f"each of their temporary folders in memory holds at most {mib} MiB"
         return (
             "bubblewrap: the agents and the gate's builds see only their own folder "
-            f"and the files their work needs; {unix}, and {abstract}"
+            f"and the files their work needs; {unix}, and {abstract}; {memory}"
         )
 
 
@@ -526,6 +604,7 @@ def default_sandbox(unisolated: bool = False, platform: str | None = None) -> Sa
         executable,
         scope_abstract_sockets=landlock_abi() >= LANDLOCK_SCOPE_ABI,
         unix_socket_filter=seccomp.unix_socket_filter(machine()),
+        memory_folder_size=memory_folder_size() if sizes_folders(executable) else None,
     )
     check(sandbox)
     return sandbox

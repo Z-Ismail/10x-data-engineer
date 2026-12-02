@@ -66,6 +66,7 @@ class CommandTest(unittest.TestCase):
             "bwrap",
             home=self.home,
             scratch=(),
+            covered=(),
             sockets=(),
             scope_abstract_sockets=scoped,
             unix_socket_filter=program,

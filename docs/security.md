@@ -194,6 +194,18 @@ there is no tested sandbox yet, so the runner refuses there too.
 `--unisolated` runs the agents without a sandbox; the run's report and
 `usage.json` then say so.
 
+The empty folders the sandbox makes are held in memory, and no limit on a
+process's own memory counts what is written to them. So the ones a program
+may write to, the home folder, `/tmp`, `/var/tmp` and `/dev/shm`, each hold
+at most a sixteenth of the computer's memory (at least 256 MiB): a quarter
+in all, after which a write fails with "No space left on device". `/dev`
+and every folder that only hides something (a hidden folder, `/run/user`,
+`/run` for the gate's builds, the system's socket folders) are read-only,
+so nothing can be written to them. The sizes need bubblewrap 0.7.0 or
+later, installed without setuid; with an older or setuid bubblewrap the
+covering folders are still read-only but the others are not sized, and the
+run's report says so ("not size-limited").
+
 The graph run (`python -m tenx.run`) uses the same sandbox for its agents
 and the gate's builds. Its checkpoint file, attempt manifests and spending
 records are in the run folder, which no agent can see. If the run is
@@ -339,8 +351,12 @@ What the sandbox does not cover yet:
   pass the limit by what it writes in that time before it is stopped (one
   file cannot), and a build run with `--unisolated` is checked only in its
   work folder and could raise its file-size limit if run as root. The
-  sandbox's `/tmp` is held in memory and not counted, so a hostile model can
-  still fill the memory until the build is stopped. The contract's counting
+  sandbox's folders in memory are counted apart from it: with a sized
+  bubblewrap a build can take at most a quarter of the memory more through
+  them, and each can still hold many empty files, which take kernel memory
+  their size does not count; with bubblewrap before 0.7.0 or setuid they
+  are not sized, so a hostile model can fill the memory through them until
+  the build is stopped. The contract's counting
   process has the same memory limit, and its spill and file-size limits
   cannot be raised.
 - An agent can read and change its own sign-in file, as Claude Code itself

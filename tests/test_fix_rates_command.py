@@ -149,7 +149,7 @@ class SandboxedRunnerTest(unittest.TestCase):
         other.parent.mkdir(parents=True)
         other.write_text("another run's fix\n")
         (root / "home").mkdir()
-        sandbox = Bubblewrap(bubblewrap().executable, home=root / "home", scratch=())
+        sandbox = Bubblewrap(bubblewrap().executable, home=root / "home", scratch=(), covered=())
         claude = program(root / "bin", PROBE)
         project = min((bed / "projects").iterdir())
         seen = {}

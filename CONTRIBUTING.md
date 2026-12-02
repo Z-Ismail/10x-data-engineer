@@ -30,7 +30,11 @@ and the counting process can use at most half the computer's memory (at
 least 4 GiB), and DuckDB may write at most as much to disk (less when the
 disk is short), so a test project or contract should not need more. A gate
 build may write at most half the work folder's free disk, and is stopped
-past it. Agents keep the network, but each
+past it. In the sandbox `/dev` and every folder that only hides something
+are read-only, and the home folder, `/tmp`, `/var/tmp` and `/dev/shm` each
+hold at most a sixteenth of the computer's memory (at least 256 MiB), so a
+stand-in or test model should write its files to its own folder. Agents
+keep the network, but each
 socket in `/run` and `/var/run` is covered for them, so a stand-in must not
 expect to reach a service's socket there. An agent starts through a launcher
 run with the runner's Python; on x86_64 and aarch64 it and everything it

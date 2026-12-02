@@ -109,7 +109,12 @@ class ScopeCommandTest(unittest.TestCase):
 
     def command(self, scoped: bool, **mounts) -> list[str]:
         sandbox = Bubblewrap(
-            "bwrap", home=self.home, scratch=(), sockets=(), scope_abstract_sockets=scoped
+            "bwrap",
+            home=self.home,
+            scratch=(),
+            covered=(),
+            sockets=(),
+            scope_abstract_sockets=scoped,
         )
         return sandbox.command(["claude", "-p", "go"], Mounts(workspace=self.work, **mounts))
 
@@ -127,9 +132,9 @@ class ScopeCommandTest(unittest.TestCase):
         with mock.patch("tenx.sandbox.python_folders", return_value=(python,)):
             plain, scoped = self.command(False), self.command(True)
         work, home = str(self.work), str(self.home)
-        start = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
-        start += ["--tmpfs", home, "--bind", work, work]
-        end = ["--unshare-pid", "--die-with-parent", "--chdir", work, "--"]
+        start = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/dev/shm"]
+        start += ["--proc", "/proc", "--tmpfs", home, "--bind", work, work]
+        end = ["--remount-ro", "/dev", "--unshare-pid", "--die-with-parent", "--chdir", work, "--"]
         self.assertEqual(plain[: plain.index("--") + 1], start + end)
         shown = ["--ro-bind", str(python), str(python)]
         self.assertEqual(scoped[: scoped.index("--") + 1], start + shown + end)
