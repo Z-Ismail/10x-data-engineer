@@ -15,6 +15,15 @@ Notable changes to this project.
 
 ### Security
 
+- The sandbox's empty folders are held in memory, and each could grow to
+  half the computer's memory, outside every memory limit: a model in a gate
+  build, or an agent, could take several times the memory by writing to
+  `/tmp`, `/var/tmp`, the home folder, `/dev` and `/dev/shm`. Now the home
+  folder, `/tmp`, `/var/tmp` and `/dev/shm` each hold at most a sixteenth of
+  the memory (at least 256 MiB), and `/dev` and every folder that only hides
+  something are read-only. The sizes need bubblewrap 0.7.0 or later,
+  installed without setuid; elsewhere the run's sandbox line says the
+  folders are not size-limited.
 - Each dbt build the gate runs may write at most half the free space on its
   work folder's disk when it starts. A model could write a huge table, or
   files of its own, until the computer's disk was full. Now no file the
