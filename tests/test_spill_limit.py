@@ -21,6 +21,7 @@ from test_counting import CountCase
 from test_gate_memory import needs_sandbox
 
 from demo.generate import generate
+from tenx import gate
 from tenx.contract import ContractError
 from tenx.counting import count_kept
 from tenx.gate import GIB, build_project, spill_limit
@@ -93,6 +94,21 @@ class BuildCase(unittest.TestCase):
             self.project, self.raw, self.root / "work", sandbox=sandbox, memory=2 * GIB
         )
 
+    def build_past_the_spill_limit(self, sandbox=None):
+        """A build where only DuckDB's spill limit can stop the spilling model.
+
+        With the disk faked short, the build's own disk limit (tested in
+        test_build_disk) equals the spill limit, and its watcher could stop
+        the build before DuckDB refuses; so the build runs without it.
+        """
+        real = gate._build
+
+        def without_disk_limit(command, cwd, env, timeout, memory=None, disk=None, workspace=None):
+            return real(command, cwd, env, timeout, memory, None, workspace)
+
+        with free_disk(128 * MIB), mock.patch.object(gate, "_build", without_disk_limit):
+            return self.build(sandbox)
+
     def assert_spill_refused(self, code, run_results, output):
         self.assertEqual(code, 1, output[-2000:])
         nodes = {node["unique_id"]: node for node in run_results["results"]}
@@ -115,8 +131,7 @@ class RealBuildTest(BuildCase):
 
     def test_a_query_that_spills_past_the_limit_fails_its_build(self):
         # 128 MiB free: DuckDB may write 64 MiB, far less than the model needs.
-        with free_disk(128 * MIB):
-            self.assert_spill_refused(*self.build())
+        self.assert_spill_refused(*self.build_past_the_spill_limit())
 
     def test_a_query_that_spills_within_the_limit_builds(self):
         code, run_results, output = self.build()
@@ -128,8 +143,7 @@ class RealBuildTest(BuildCase):
 @needs_sandbox
 class SandboxedBuildTest(BuildCase):
     def test_in_the_sandbox_a_query_that_spills_past_the_limit_fails(self):
-        with free_disk(128 * MIB):
-            self.assert_spill_refused(*self.build(default_sandbox()))
+        self.assert_spill_refused(*self.build_past_the_spill_limit(default_sandbox()))
 
 
 # The same work as a contract's rule.
