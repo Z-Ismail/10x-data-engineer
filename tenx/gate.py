@@ -177,9 +177,15 @@ DUCKDB_SHARE = 4
 # How much one dbt build may write to disk: this share of the free space on
 # its work folder's disk when it starts, so a model that writes without end
 # (a huge table, or files of its own) fails rather than filling the
-# computer's disk. What DuckDB writes past its memory limit is held to the
-# smaller of this and the memory limit; DuckDB's own default is 90% of it.
+# computer's disk.
 BUILD_DISK_SHARE = 2
+# What DuckDB writes past its memory limit: at most this share of what the
+# build may write, and never more than the memory limit (DuckDB's own
+# default is 90% of the free space). DuckDB never lets its spill files pass
+# its setting, so with room left for the build's database and dbt's files
+# DuckDB refuses a query that spills too much before the gate has to stop
+# the build, and the user is told which query it was.
+SPILL_DISK_SHARE = 2
 # Started in front of a build: lower the limit on its private writable
 # memory (RLIMIT_DATA: heap, anonymous mappings and thread stacks), then
 # become the build. Every process it starts inherits the limit, inside a
@@ -1263,10 +1269,10 @@ def build_project(
     The build and each process it starts can use at most ``memory`` bytes
     of private memory (by default half the computer's memory, at least
     4 GiB), and DuckDB is told to keep within a quarter of that and to
-    write at most ``spill_limit`` bytes of its work to disk. No file the
-    build writes can grow past half the free space on workdir's disk when
-    it starts (``build_disk``), and a build whose writes in workdir pass
-    that in all is stopped. Returns
+    write at most ``spill_limit`` bytes of its work to disk, half what the
+    build may write. No file the build writes can grow past half the free
+    space on workdir's disk when it starts (``build_disk``), and a build
+    whose writes in workdir pass that in all is stopped. Returns
     the exit status (None for a stopped build), the parsed
     ``run_results.json`` if dbt wrote one in time, and the end of what dbt
     printed.
@@ -1279,7 +1285,7 @@ def build_project(
     profiles = workdir / "profiles"
     profiles.mkdir(parents=True)
     disk = build_disk(workdir)
-    spill = min(memory, disk)
+    spill = _spill(memory, disk)
     database = workdir / database_file
     (profiles / "profiles.yml").write_text(
         f"{PROFILE_NAME}:\n"
@@ -1365,9 +1371,15 @@ def build_disk(folder: Path) -> int:
 def spill_limit(memory: int, folder: Path) -> int:
     """How many bytes DuckDB may write to disk in ``folder`` under a ``memory`` limit.
 
-    As much as the memory limit, but never more than a build there may write.
+    As much as the memory limit, but never more than half what a build
+    there may write.
     """
-    return max(0, min(int(memory), build_disk(folder)))
+    return _spill(memory, build_disk(folder))
+
+
+def _spill(memory: int, disk: int) -> int:
+    """The spill limit under ``memory`` for a build that may write ``disk`` bytes."""
+    return max(0, min(int(memory), disk // SPILL_DISK_SHARE))
 
 
 def limited(command: list[str], memory: int, files: int | None = None) -> list[str]:

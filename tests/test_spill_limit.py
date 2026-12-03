@@ -4,7 +4,9 @@ Past its memory limit DuckDB writes its work to disk, by default up to 90%
 of the free space there, so one query in a project's model or in a
 contract's rule could fill the computer's disk. Each build and each count
 tells DuckDB to write at most as much as the memory limit, and never more
-than half the free space on the work folder's disk.
+than a quarter of the free space on the work folder's disk: half what the
+build may write, so DuckDB refuses a query that spills too much before the
+gate has to stop the whole build.
 
 The sandboxed tests are skipped where bubblewrap cannot run, unless
 TENX_REQUIRE_SANDBOX is set, as it is in CI; then they fail instead.
@@ -24,7 +26,7 @@ from demo.generate import generate
 from tenx import gate
 from tenx.contract import ContractError
 from tenx.counting import count_kept
-from tenx.gate import GIB, build_project, spill_limit
+from tenx.gate import GIB, build_disk, build_project, spill_limit
 from tenx.ports import KeptRows
 from tenx.sandbox import default_sandbox
 
@@ -59,13 +61,20 @@ class SpillLimitTest(unittest.TestCase):
         with free_disk(100 * GIB):
             self.assertEqual(spill_limit(4 * GIB, Path(".")), 4 * GIB)
 
-    def test_half_the_free_space_when_the_disk_is_short(self):
+    def test_a_quarter_of_the_free_space_when_the_disk_is_short(self):
         with free_disk(3 * GIB):
-            self.assertEqual(spill_limit(4 * GIB, Path(".")), 3 * GIB // 2)
+            self.assertEqual(spill_limit(4 * GIB, Path(".")), 768 * MIB)
 
-    def test_exactly_twice_the_memory_free_gives_the_memory(self):
-        with free_disk(8 * GIB):
+    def test_exactly_four_times_the_memory_free_gives_the_memory(self):
+        with free_disk(16 * GIB):
             self.assertEqual(spill_limit(4 * GIB, Path(".")), 4 * GIB)
+        with free_disk(16 * GIB - 4 * MIB):
+            self.assertEqual(spill_limit(4 * GIB, Path(".")), 4 * GIB - MIB)
+
+    def test_half_what_a_build_may_write(self):
+        with free_disk(128 * MIB):
+            self.assertEqual(spill_limit(4 * GIB, Path(".")), 32 * MIB)
+            self.assertEqual(build_disk(Path(".")), 64 * MIB)
 
     def test_nothing_when_the_disk_is_full(self):
         with free_disk(0):
@@ -74,8 +83,8 @@ class SpillLimitTest(unittest.TestCase):
     def test_the_free_space_is_read_from_the_folder_given(self):
         with tempfile.TemporaryDirectory() as folder:
             free = shutil.disk_usage(folder).free
-            self.assertLessEqual(spill_limit(10**15, Path(folder)), free // 2)
-            self.assertGreater(spill_limit(10**15, Path(folder)), (free // 2) * 9 // 10)
+            self.assertLessEqual(spill_limit(10**15, Path(folder)), free // 4)
+            self.assertGreater(spill_limit(10**15, Path(folder)), (free // 4) * 9 // 10)
 
 
 class BuildCase(unittest.TestCase):
@@ -95,18 +104,12 @@ class BuildCase(unittest.TestCase):
         )
 
     def build_past_the_spill_limit(self, sandbox=None):
-        """A build where only DuckDB's spill limit can stop the spilling model.
+        """A build whose spilling model needs far more than DuckDB may write.
 
-        With the disk faked short, the build's own disk limit (tested in
-        test_build_disk) equals the spill limit, and its watcher could stop
-        the build before DuckDB refuses; so the build runs without it.
+        128 MiB free: the build may write 64 MiB and DuckDB 32 MiB. The
+        gate's disk limit stays on, so DuckDB has to refuse first.
         """
-        real = gate._build
-
-        def without_disk_limit(command, cwd, env, timeout, memory=None, disk=None, workspace=None):
-            return real(command, cwd, env, timeout, memory, None, workspace)
-
-        with free_disk(128 * MIB), mock.patch.object(gate, "_build", without_disk_limit):
+        with free_disk(128 * MIB):
             return self.build(sandbox)
 
     def assert_spill_refused(self, code, run_results, output):
@@ -129,9 +132,24 @@ class RealBuildTest(BuildCase):
             profile,
         )
 
+    def test_duckdb_is_told_half_the_build_limit_when_the_disk_is_short(self):
+        with free_disk(128 * MIB), mock.patch.object(gate, "_build", return_value=(0, "")) as run:
+            self.build()
+        self.assertEqual(run.call_args.args[5], 64 * MIB)
+        profile = (self.root / "work" / "profiles" / "profiles.yml").read_text(encoding="utf-8")
+        self.assertIn("        max_temp_directory_size: '32768KiB'\n", profile)
+
     def test_a_query_that_spills_past_the_limit_fails_its_build(self):
-        # 128 MiB free: DuckDB may write 64 MiB, far less than the model needs.
         self.assert_spill_refused(*self.build_past_the_spill_limit())
+
+    def test_duckdb_refuses_before_the_gate_has_to_stop_the_build(self):
+        # The gate looking at the work folder fifty times as often as it does
+        # used to stop this build first, while DuckDB was still under a limit
+        # equal to the build's.
+        for _ in range(3):
+            with self.subTest(), mock.patch.object(gate, "DISK_CHECK_SECONDS", 0.01):
+                shutil.rmtree(self.root / "work", ignore_errors=True)
+                self.assert_spill_refused(*self.build_past_the_spill_limit())
 
     def test_a_query_that_spills_within_the_limit_builds(self):
         code, run_results, output = self.build()
@@ -159,7 +177,7 @@ class CountTest(CountCase):
 
     def test_duckdb_counts_with_the_limit(self):
         # A rule that holds only when DuckDB was told the limit leaves out every order.
-        rule = "current_setting('max_temp_directory_size') = '64.0 MiB'"
+        rule = "current_setting('max_temp_directory_size') = '32.0 MiB'"
         with free_disk(128 * MIB):
             counts = count_kept(self.with_rule(rule), self.raw, self.work, memory=GIB)
         self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 4),), 0))

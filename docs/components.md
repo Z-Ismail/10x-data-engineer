@@ -179,8 +179,11 @@ of that in the profile the gate writes, so a large query writes part of its
 work to disk rather than failing (its allocator is told to give back memory
 it has finished with, which the limit would otherwise count), and what it
 writes there is capped at the
-build's memory limit and at half the free space on the work folder's disk
-(`max_temp_directory_size`); a query that spills past it fails the build.
+build's memory limit and at a quarter of the free space on the work folder's
+disk, half what the build may write (`max_temp_directory_size`); a query
+that spills past it fails the build with DuckDB's own error naming the
+model, as long as the rest of the build has written less than the other
+half.
 Graph runs use the default.
 
 Each build may write at most half the free space on its work folder's disk

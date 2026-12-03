@@ -78,9 +78,11 @@ is told to give back memory it has finished with (`DUCKDB_JE_MALLOC_CONF`
 starts `retain:false`; options you pass through `TENX_SANDBOX_ENV` are read
 after it), because the limit counts memory it keeps for reuse as well. What it writes there
 is capped too (DuckDB's `max_temp_directory_size`; its own default is 90% of
-the free space): at most the build's memory limit, and never more than half
-the free space on the work folder's disk when the build starts, so a query
-that spills without end fails the build rather than filling your disk. A
+the free space): at most the build's memory limit, and never more than a
+quarter of the free space on the work folder's disk when the build starts
+(half what the build may write, so DuckDB refuses first and names the
+model), so a query that spills without end fails the build rather than
+filling your disk. A
 model can still raise DuckDB's own settings, so this cap and DuckDB's memory
 share stop accidents, not a hostile model; dbt-duckdb applies the profile's
 settings again on every connection, so they cannot be locked. The tests build a

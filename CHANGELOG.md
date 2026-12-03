@@ -6,6 +6,14 @@ Notable changes to this project.
 
 ### Fixed
 
+- On a short disk, a gate build whose query spilled too much could be
+  stopped by the gate for writing past the build's disk limit before DuckDB
+  refused the query, so the report named the build's size rather than the
+  model that spilled: the two limits were equal. DuckDB may now spill at
+  most half of what the build may write (a quarter of the free space,
+  never more than the memory limit), so DuckDB's own error comes first
+  while the rest of the build has written less than the other half. The
+  contract's count uses the same share.
 - A large query in a gate build or a contract count could fail with
   `bad allocation` well inside the memory limit: DuckDB's allocator keeps
   memory it has finished with for reuse, and the limit counts it. Under the
