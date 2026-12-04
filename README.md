@@ -181,8 +181,9 @@ key in your environment stays outside; name a variable in
 and see none of the system's sockets, on x86_64 and aarch64 cannot open a
 Unix socket, and dbt does not load a `.env` file for them; each is stopped
 after 20 minutes, so a model that never finishes cannot hold the run, and
-can use at most half the computer's memory (at least 4 GiB), so a model
-that takes memory without end fails its build rather than the computer;
+can use at most half the computer's memory (at least 4 GiB), in each of
+its processes and in all of them together, so a model that takes memory
+without end fails its build rather than the computer;
 each may write at most half the disk's free space when it starts (no file
 can grow past it, and a build whose folder does is stopped), and what DuckDB
 writes past its share of the memory is capped at the same amount or less.

@@ -174,7 +174,11 @@ back. Graph runs use the 20-minute limit.
 Each build, and every process it starts, can use at most half the
 computer's memory as private memory, and never less than 4 GiB
 (`--build-memory GIB` changes this); an allocation past that fails inside the build, so the model fails
-and with it the `build` check. DuckDB's own memory limit is set to a quarter
+and with it the `build` check. Every half second the gate also adds up
+the memory all of a build's processes hold, each counted for its share of
+pages it shares with others, shared memory included, and stops a build
+whose processes hold more than the same limit together; the `build` check
+fails with the reason. DuckDB's own memory limit is set to a quarter
 of that in the profile the gate writes, so a large query writes part of its
 work to disk rather than failing (its allocator is told to give back memory
 it has finished with, which the limit would otherwise count), and what it
