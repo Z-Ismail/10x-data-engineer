@@ -111,6 +111,7 @@ from pathlib import Path
 
 import duckdb
 
+from tenx.processes import tree_memory
 from tenx.profile import (
     ProfileError,
     discover,
@@ -157,9 +158,10 @@ BUILD_TIMEOUT_SECONDS = 20 * 60.0
 OUTPUT_LIMIT = 256 * 1024
 # How long the gate waits for a stopped build's processes to exit.
 GROUP_EXIT_SECONDS = 10.0
-# How often the gate looks at how much a running build has written to its
-# work folder. A build that writes many files can pass its disk limit by what
-# it writes in this time before it is stopped; one file cannot pass it.
+# How often the gate looks at how much memory a running build's processes
+# hold together and how much it has written to its work folder. A build can
+# pass either limit by what it takes in this time before it is stopped; one
+# process cannot pass its own memory limit, nor one file its size limit.
 DISK_CHECK_SECONDS = 0.5
 # A build that makes more files than this in its work folder is stopped: it
 # bounds how long each look takes, and keeps a build from using up the
@@ -1410,15 +1412,17 @@ def _build(
     stopped at ``timeout``, whatever it left in its group is killed. With
     ``memory``, the build and everything it starts can each use at most
     that many bytes of private memory; an allocation past it fails inside
-    the build. With ``disk`` as well, no file they write can grow past that
+    the build, and a build whose processes hold more than that together is
+    stopped. With ``disk`` as well, no file they write can grow past that
     many bytes; a write past it fails inside the build. With ``workspace``
     too, a build whose writes there grow past ``disk`` bytes in all, or that
     makes more than ``WORK_FOLDER_ENTRIES`` files there, is stopped.
     """
     if memory is not None:
         command = limited(command, memory, disk)
-    watch = memory is not None and disk is not None and workspace is not None
-    before = (written(workspace) or 0) if watch else 0
+    watch = memory is not None
+    watch_disk = watch and disk is not None and workspace is not None
+    before = (written(workspace) or 0) if watch_disk else 0
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(
             command,
@@ -1439,6 +1443,14 @@ def _build(
                     break
                 except subprocess.TimeoutExpired:
                     if not watch:
+                        continue
+                    if tree_memory(process.pid) > memory:
+                        stop = (
+                            f"the gate stopped the build: its processes held more than "
+                            f"{size_text(memory)} of memory together"
+                        )
+                        break
+                    if not watch_disk:
                         continue
                     now = written(workspace)
                     if now is None:
