@@ -23,6 +23,13 @@ Notable changes to this project.
 
 ### Security
 
+- A gate build's memory limit applied to each of its processes, not to all
+  of them together, and did not count shared memory: a model that started
+  many processes, each under the limit, could still take the computer's
+  memory. Every half second the gate now adds up what all of a build's
+  processes hold, each counted for its share of pages it shares with
+  others, shared memory included, and stops the build when the total
+  passes the same limit. In the sandbox no process can leave the count.
 - The sandbox's empty folders are held in memory, and each could grow to
   half the computer's memory, outside every memory limit: a model in a gate
   build, or an agent, could take several times the memory by writing to

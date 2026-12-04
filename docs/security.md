@@ -89,6 +89,27 @@ settings again on every connection, so they cannot be locked. The tests build a
 real project whose Python model asks for more than the limit, in the
 sandbox, and one whose query spills past the disk cap.
 
+That limit holds for each process, so a model that starts many processes,
+each under it, could still take more in all, and it does not count shared
+memory. So every half second, while a build runs, the gate also adds up
+the memory all of the build's processes hold and stops the build when the
+total passes the same limit; the `build` check fails, saying the build's
+processes held more than the limit together. Each process is counted for
+its share of every page it shares with others (`Pss_Anon`, `Pss_Shmem` and
+`SwapPss` in `/proc/<pid>/smaps_rollup`), so a forked child is not counted
+again for its parent's pages and memory several processes share counts
+once. A process whose figures cannot be read there (it made itself
+unreadable, or the kernel is older than 5.3) is counted from its status
+file, which counts shared pages in full: hiding only makes a build look
+bigger. The build's processes are those descended from it, and in the
+sandbox, which has its own process numbers, a process whose parent ends
+is handed to the sandbox's first process, so none can leave the count. The
+tests stop a build whose four forked children each stay under the limit,
+one that maps shared memory past it, one whose children hide their memory
+map, and, in the sandbox, one whose processes leave its session; a build
+whose children share their parent's pages, which would pass the limit if
+each counted them in full, finishes.
+
 Each build may also write at most half the free space on its work folder's
 disk when it starts. No file the build or anything it starts writes can
 grow past that (`RLIMIT_FSIZE`, inherited inside the sandbox, where a model
@@ -345,10 +366,11 @@ What the sandbox does not cover yet:
   filter, so a dbt Python model in the gate's build could still reach a
   socket file outside `/run` and your home folder.
 - The names of abstract sockets stay readable in `/proc/net/unix`.
-- A gate build's memory limit applies to each of its processes, not to all
-  of them together: a hostile model that starts many processes can still
-  take more in all. Nor does it count shared memory (an address-space limit
-  would, but fails ordinary builds on computers with many processors). Its
+- A gate build's total memory is checked every half second, so its
+  processes can pass the limit together by what they take in that time
+  before the build is stopped (one process cannot pass its own limit), and
+  a build run with `--unisolated` loses sight of a process that leaves its
+  session and its parent; the number of processes is not limited. Its
   disk use is checked every half second, so a model writing many files can
   pass the limit by what it writes in that time before it is stopped (one
   file cannot), and a build run with `--unisolated` is checked only in its

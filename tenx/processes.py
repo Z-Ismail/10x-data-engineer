@@ -1,0 +1,105 @@
+"""How much memory a process and everything it started hold together.
+
+A limit on each process (``RLIMIT_DATA``) does not stop a program that
+starts many processes, each under it. These functions find a process's
+whole tree from ``/proc`` and add up the memory its processes hold, each
+counted for its share of the pages it shares with others, so that a
+caller can stop the tree when the total passes a limit.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+PROC = Path("/proc")
+# What a process holds in its rollup, in kB: its share of its private and
+# shared-memory pages, and of those swapped out. Files mapped from disk are
+# left out: the kernel can drop and read them again.
+ROLLUP_FIELDS = ("Pss_Anon", "Pss_Shmem", "SwapPss")
+# The same from the status file, which anyone may read but which counts a
+# page shared with other processes in full in each of them: never less.
+STATUS_FIELDS = ("RssAnon", "RssShmem", "VmSwap")
+
+
+def tree(root: int, proc: Path = PROC) -> set[int]:
+    """``root``, every process descended from it, and any still in its group.
+
+    In a PID namespace a process whose parent ends is handed to the
+    namespace's first process, so it stays in the tree. Outside one it is
+    handed elsewhere, and is still found while it keeps the group (the
+    group is ``root``'s own number, as for a process started in a new
+    session).
+    """
+    children: dict[int, list[int]] = {}
+    found = {root}
+    for entry in _numbered(proc):
+        fields = _stat(proc / entry / "stat")
+        if fields is None or len(fields) < 3:
+            continue
+        pid = int(entry)
+        try:
+            parent, group = int(fields[1]), int(fields[2])
+        except ValueError:
+            continue
+        children.setdefault(parent, []).append(pid)
+        if group == root:
+            found.add(pid)
+    waiting = list(found)
+    while waiting:
+        for child in children.get(waiting.pop(), []):
+            if child not in found:
+                found.add(child)
+                waiting.append(child)
+    return found
+
+
+def memory(pid: int, proc: Path = PROC) -> int | None:
+    """The bytes process ``pid`` holds, or None when it has gone.
+
+    Its share of each page from its rollup where that can be read and has
+    the fields; otherwise from its status file, which overcounts shared
+    pages. A process that makes its rollup unreadable to hide its size is
+    counted from its status file.
+    """
+    rollup = _fields(proc / str(pid) / "smaps_rollup")
+    if rollup is not None and all(name in rollup for name in ROLLUP_FIELDS[:2]):
+        return sum(rollup.get(name, 0) for name in ROLLUP_FIELDS) * 1024
+    status = _fields(proc / str(pid) / "status")
+    if status is None:
+        return None
+    return sum(status.get(name, 0) for name in STATUS_FIELDS) * 1024
+
+
+def tree_memory(root: int, proc: Path = PROC) -> int:
+    """The bytes ``root`` and every process in its tree hold together."""
+    return sum(memory(pid, proc) or 0 for pid in tree(root, proc))
+
+
+def _numbered(proc: Path) -> list[str]:
+    try:
+        return [entry.name for entry in proc.iterdir() if entry.name.isdigit()]
+    except OSError:
+        return []
+
+
+def _stat(path: Path) -> list[str] | None:
+    """The fields of a stat file after the command name, which may hold spaces or brackets."""
+    try:
+        return path.read_text().rpartition(")")[2].split()
+    except (OSError, ValueError):
+        return None
+
+
+def _fields(path: Path) -> dict[str, int] | None:
+    """A ``Name:  123 kB`` file's sizes by name, in kB; None when it cannot be read."""
+    try:
+        text = path.read_text()
+    except (OSError, ValueError):
+        return None
+    sizes = {}
+    for line in text.splitlines():
+        name, _, value = line.partition(":")
+        parts = value.split()
+        if len(parts) == 2 and parts[1] == "kB" and parts[0].isdigit():
+            sizes[name] = int(parts[0])
+    return sizes
