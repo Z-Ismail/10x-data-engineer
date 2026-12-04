@@ -11,6 +11,7 @@ TENX_REQUIRE_SANDBOX is set, as it is in CI; then they fail instead.
 """
 
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -18,10 +19,11 @@ import unittest
 import uuid
 from pathlib import Path
 
-from test_gate_memory import needs_sandbox
+from test_gate_memory import DECLARATION, PROJECT, needs_sandbox
 from test_gate_timeout import PROMPTLY, gone, running
 
-from tenx.gate import _build, size_text
+from demo.generate import generate
+from tenx.gate import FAIL, GIB, _build, build_project, check_build, load_declaration, size_text
 from tenx.sandbox import Mounts, default_sandbox
 
 MIB = 2**20
@@ -152,6 +154,70 @@ class MemoryWatchTest(unittest.TestCase):
     def test_in_the_sandbox_processes_that_leave_the_session_still_count(self):
         code = forker(self.token, orphans=3, child=200, wait=60)
         self.assert_stopped(*self.build(code, sandbox=default_sandbox()))
+
+
+# A dbt Python model that starts ``children`` processes, each holding
+# ``size`` bytes for a while, and waits for them.
+FORKING_MODEL = """
+def model(dbt, session):
+    import os, time
+    kids = []
+    for n in range({children}):
+        pid = os.fork()
+        if pid == 0:
+            held = bytearray(b"c") * {size}
+            time.sleep(20)
+            os._exit(0)
+        kids.append(pid)
+    for pid in kids:
+        os.waitpid(pid, 0)
+    return session.sql("select 1 as x")
+"""
+
+
+@needs_sandbox
+class RealBuildTest(unittest.TestCase):
+    """Real dbt builds in the sandbox whose Python model starts processes."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.project = self.root / "project"
+        shutil.copytree(PROJECT, self.project)
+        self.raw = self.root / "data"
+        generate(11, 20, self.raw, self.root / "answers")
+
+    def build(self, children: int):
+        model = FORKING_MODEL.format(children=children, size=600 * MIB)
+        (self.project / "models" / "forking.py").write_text(model, encoding="utf-8")
+        return build_project(
+            self.project,
+            self.raw,
+            self.root / "work",
+            sandbox=default_sandbox(),
+            timeout=300,
+            memory=2 * GIB,
+        )
+
+    def test_a_model_whose_processes_pass_the_limit_together_fails_the_build(self):
+        # Four of 600 MiB, each under its own limit of 2 GiB.
+        code, run_results, output = self.build(4)
+        self.assertIsNone(code)
+        results, _ = check_build(code, run_results, load_declaration(DECLARATION), output)
+        self.assertEqual((results[0].subject, results[0].status), ("project", FAIL))
+        lines = results[0].detail.splitlines()
+        self.assertEqual(lines[0], "dbt build was stopped by the gate before it finished")
+        self.assertEqual(
+            lines[-1],
+            "the gate stopped the build: its processes held more than 2 GiB of memory together",
+        )
+
+    def test_a_model_whose_processes_stay_under_it_builds(self):
+        code, run_results, output = self.build(1)
+        self.assertEqual(code, 0, output[-2000:])
+        statuses = {node["unique_id"]: node["status"] for node in run_results["results"]}
+        self.assertEqual(statuses["model.demo.forking"], "success")
 
 
 if __name__ == "__main__":
