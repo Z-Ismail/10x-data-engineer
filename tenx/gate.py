@@ -1800,8 +1800,9 @@ def main(argv: list[str] | None = None) -> int:
         "--build-memory",
         type=_gibibytes,
         metavar="GIB",
-        help="memory a dbt build and each process it starts may use, in GiB; a model "
-        "that needs more fails (default: half this computer's memory, at least "
+        help="memory a dbt build may use, in each of its processes and in all of them "
+        "together, in GiB; a model that needs more fails (default: half this "
+        "computer's memory, at least "
         f"{BUILD_MEMORY_FLOOR // GIB})",
     )
     args = parser.parse_args(argv)
