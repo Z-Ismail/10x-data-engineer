@@ -188,6 +188,11 @@ BUILD_DISK_SHARE = 2
 # fails the build rather than the computer.
 BUILD_TASKS_FLOOR = 1024
 TASKS_PER_PROCESSOR = 8
+# Of those, how many a sandboxed build's limit inside the sandbox leaves for
+# the processes the gate counts outside it (bubblewrap itself), so that a
+# model's process past the limit is refused inside the build, where it is
+# told why, before the gate's look finds the build over it.
+SANDBOX_OWN_TASKS = 4
 # What DuckDB writes past its memory limit: at most this share of what the
 # build may write, and never more than the memory limit (DuckDB's own
 # default is 90% of the free space). DuckDB never lets its spill files pass
@@ -1368,7 +1373,7 @@ def build_project(
     sandbox = sandbox or Unisolated()
     if not isinstance(sandbox, Unisolated):
         # A fork past the limit fails inside the build, before the gate looks.
-        command = task_limited(command, tasks)
+        command = task_limited(command, tasks - SANDBOX_OWN_TASKS)
     try:
         command = sandbox.command(command, seen)
     except SandboxError as error:

@@ -27,7 +27,7 @@ from test_gate_memory import needs_sandbox
 from test_gate_timeout import gone, running
 
 from tenx import gate
-from tenx.gate import TASK_LIMITER, _build, task_limited
+from tenx.gate import SANDBOX_OWN_TASKS, TASK_LIMITER, _build, task_limited
 from tenx.sandbox import Mounts, Unisolated, default_sandbox
 
 ROOT = os.geteuid() == 0
@@ -79,7 +79,7 @@ class TaskLimitedTest(unittest.TestCase):
                 gate.build_project(here, here, here / "b", sandbox=Unisolated(), tasks=55)
         # Inside the sandbox, so the limit counts only the build's processes.
         self.assertEqual(commands[0][0], "sandbox")
-        self.assertEqual(commands[0][4:6], [TASK_LIMITER, "55"])
+        self.assertEqual(commands[0][4:6], [TASK_LIMITER, str(55 - SANDBOX_OWN_TASKS)])
         self.assertNotIn(TASK_LIMITER, commands[1])
 
 
@@ -102,17 +102,18 @@ class SandboxedLimitTest(unittest.TestCase):
                 pass
 
     def build(self, code: str):
-        command = task_limited([sys.executable, "-c", code], TASKS)
+        command = task_limited([sys.executable, "-c", code], TASKS - SANDBOX_OWN_TASKS)
         command = default_sandbox().command(command, Mounts(workspace=self.root, network=False))
         return _build(command, self.root, dict(os.environ), 120, tasks=TASKS)
 
     def test_the_build_has_the_limit_unless_run_as_root(self):
         code, output = self.build(LIMITS)
         self.assertEqual(code, 0)
+        inside = TASKS - SANDBOX_OWN_TASKS
         if ROOT:
-            self.assertNotEqual(output, f"{TASKS} {TASKS}\n")
+            self.assertNotEqual(output, f"{inside} {inside}\n")
         else:
-            self.assertEqual(output, f"{TASKS} {TASKS}\n")
+            self.assertEqual(output, f"{inside} {inside}\n")
 
     def test_a_fork_past_the_limit_fails_inside_the_build(self):
         started = time.monotonic()
