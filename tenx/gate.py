@@ -232,6 +232,29 @@ conf = os.environ.get("DUCKDB_JE_MALLOC_CONF")
 os.environ["DUCKDB_JE_MALLOC_CONF"] = "retain:false" + ("," + conf if conf else "")
 os.execvp(sys.argv[3], sys.argv[3:])
 """
+# Started inside a build's sandbox, in front of the build: lower the limit
+# on how many processes and threads its user may run (RLIMIT_NPROC), then
+# become the build. The kernel counts that limit in each user namespace, so
+# set inside the namespace bubblewrap makes it counts only the build's own;
+# set outside it would count every process the user runs on the computer.
+# Without a namespace of its own (bubblewrap run as root makes none) the
+# limit is left alone. The kernel does not apply it to root at all.
+TASK_LIMITER = """\
+import os, resource, sys
+
+try:
+    with open("/proc/self/uid_map") as found:
+        own = found.read().split() != ["0", "0", "4294967295"]
+except OSError:
+    own = False
+if own:
+    limit = int(sys.argv[1])
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    if hard != resource.RLIM_INFINITY:
+        limit = min(limit, hard)
+    resource.setrlimit(resource.RLIMIT_NPROC, (limit, limit))
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
 EXAMPLES = 3
 MODEL_FIELDS = {"name", "key", "source", "exclusions", "totals", "expected"}
 EXCLUSION_FIELDS = {"name", "where", "duplicate_rows"}
@@ -1284,7 +1307,8 @@ def build_project(
     space on workdir's disk when it starts (``build_disk``), and a build
     whose writes in workdir pass that in all is stopped. A build whose
     processes run more than ``tasks`` threads at once (by default
-    ``build_tasks``) is stopped. Returns
+    ``build_tasks``) is stopped, and in a sandbox that gives the build a
+    user namespace of its own the build cannot start more. Returns
     the exit status (None for a stopped build), the parsed
     ``run_results.json`` if dbt wrote one in time, and the end of what dbt
     printed.
@@ -1342,6 +1366,9 @@ def build_project(
         network=False,
     )
     sandbox = sandbox or Unisolated()
+    if not isinstance(sandbox, Unisolated):
+        # A fork past the limit fails inside the build, before the gate looks.
+        command = task_limited(command, tasks)
     try:
         command = sandbox.command(command, seen)
     except SandboxError as error:
@@ -1410,6 +1437,12 @@ def limited(command: list[str], memory: int, files: int | None = None) -> list[s
     python = os.path.normpath(os.path.abspath(sys.executable))
     size = "-" if files is None else str(max(0, int(files)))
     return [python, "-I", "-c", MEMORY_LIMITER, str(int(memory)), size, *command]
+
+
+def task_limited(command: list[str], tasks: int) -> list[str]:
+    """``command`` started, inside a sandbox, with at most ``tasks`` processes and threads."""
+    python = os.path.normpath(os.path.abspath(sys.executable))
+    return [python, "-I", "-c", TASK_LIMITER, str(max(1, int(tasks))), *command]
 
 
 def _build(

@@ -34,7 +34,8 @@ def starter(token: str, processes: int = 0, threads: int = 0, leave: bool = Fals
     """Python code that starts ``processes`` and ``threads`` that wait, then ends.
 
     With ``leave``, each process first leaves the build's session. It
-    prints ``done`` if not stopped, or the error that refused a process.
+    prints ``done`` if not stopped, or the error that refused a process and
+    ends with status 3.
     """
     return f"""\
 import os, threading, time  # {token}
@@ -52,7 +53,7 @@ try:
         threading.Thread(target=time.sleep, args=(60 if {threads} > {TASKS} else 2,)).start()
 except (OSError, RuntimeError) as error:
     print("refused:", error, flush=True)
-    time.sleep(60)
+    os._exit(3)
 time.sleep(3)
 for pid in kids:
     os.waitpid(pid, 0)
@@ -102,11 +103,8 @@ class TaskWatchTest(unittest.TestCase):
 
     @needs_sandbox
     def test_processes_that_leave_the_session_still_count_in_the_sandbox(self):
-        code, output = self.build(starter(self.token, processes=60, leave=True), default_sandbox())
-        self.assertIsNone(code)
-        # As an ordinary user the sandbox refuses the processes itself first.
-        self.assertTrue(output.endswith(STOPPED) or "refused:" in output, output)
-        self.assertTrue(gone(self.token))
+        code = starter(self.token, processes=60, leave=True)
+        self.assert_stopped(*self.build(code, default_sandbox()))
 
 
 class BuildTasksTest(unittest.TestCase):
