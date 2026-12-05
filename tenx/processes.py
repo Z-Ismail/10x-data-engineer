@@ -3,8 +3,9 @@
 A limit on each process (``RLIMIT_DATA``) does not stop a program that
 starts many processes, each under it. These functions find a process's
 whole tree from ``/proc`` and add up the memory its processes hold, each
-counted for its share of the pages it shares with others, so that a
-caller can stop the tree when the total passes a limit.
+counted for its share of the pages it shares with others, and how many
+processes and threads it runs, so that a caller can stop the tree when
+either passes a limit.
 """
 
 from __future__ import annotations
@@ -19,6 +20,9 @@ ROLLUP_FIELDS = ("Pss_Anon", "Pss_Shmem", "SwapPss")
 # The same from the status file, which anyone may read but which counts a
 # page shared with other processes in full in each of them: never less.
 STATUS_FIELDS = ("RssAnon", "RssShmem", "VmSwap")
+# Where a process's number of threads is among its stat fields after the
+# command name (field 20 of proc_pid_stat(5), counting from 1 at its pid).
+STAT_THREADS = 17
 
 
 def tree(root: int, proc: Path = PROC) -> set[int]:
@@ -30,17 +34,36 @@ def tree(root: int, proc: Path = PROC) -> set[int]:
     group is ``root``'s own number, as for a process started in a new
     session).
     """
-    children: dict[int, list[int]] = {}
-    found = {root}
+    return set(_tree(root, _scan(proc)))
+
+
+def _scan(proc: Path) -> dict[int, tuple[int, int, int]]:
+    """Every process's parent, group and number of threads, by process number.
+
+    A process whose thread count cannot be read counts as one thread.
+    """
+    found = {}
     for entry in _numbered(proc):
         fields = _stat(proc / entry / "stat")
         if fields is None or len(fields) < 3:
             continue
-        pid = int(entry)
         try:
             parent, group = int(fields[1]), int(fields[2])
         except ValueError:
             continue
+        try:
+            threads = max(1, int(fields[STAT_THREADS]))
+        except (IndexError, ValueError):
+            threads = 1
+        found[int(entry)] = (parent, group, threads)
+    return found
+
+
+def _tree(root: int, scan: dict[int, tuple[int, int, int]]) -> dict[int, int]:
+    """The processes of ``root``'s tree in ``scan``, each with its threads."""
+    children: dict[int, list[int]] = {}
+    found = {root}
+    for pid, (parent, group, _) in scan.items():
         children.setdefault(parent, []).append(pid)
         if group == root:
             found.add(pid)
@@ -50,7 +73,7 @@ def tree(root: int, proc: Path = PROC) -> set[int]:
             if child not in found:
                 found.add(child)
                 waiting.append(child)
-    return found
+    return {pid: scan[pid][2] if pid in scan else 1 for pid in found}
 
 
 def memory(pid: int, proc: Path = PROC) -> int | None:
@@ -72,7 +95,18 @@ def memory(pid: int, proc: Path = PROC) -> int | None:
 
 def tree_memory(root: int, proc: Path = PROC) -> int:
     """The bytes ``root`` and every process in its tree hold together."""
-    return sum(memory(pid, proc) or 0 for pid in tree(root, proc))
+    return tree_usage(root, proc)[0]
+
+
+def tree_usage(root: int, proc: Path = PROC) -> tuple[int, int]:
+    """The bytes ``root``'s tree holds and how many threads it runs, from one look.
+
+    Each process counts for its threads (a process is at least one).
+    A ``root`` that has gone counts as one thread holding nothing.
+    """
+    found = _tree(root, _scan(proc))
+    held = sum(memory(pid, proc) or 0 for pid in found)
+    return held, sum(found.values())
 
 
 def _numbered(proc: Path) -> list[str]:
