@@ -111,7 +111,7 @@ from pathlib import Path
 
 import duckdb
 
-from tenx.processes import tree_memory
+from tenx.processes import tree_usage
 from tenx.profile import (
     ProfileError,
     discover,
@@ -181,6 +181,13 @@ DUCKDB_SHARE = 4
 # (a huge table, or files of its own) fails rather than filling the
 # computer's disk.
 BUILD_DISK_SHARE = 2
+# How many processes and threads one dbt build may run at once: enough for
+# dbt, DuckDB's one thread per processor and a model's own workers many times
+# over (the reference project needs about twenty), and far fewer than the
+# computer's process numbers, so a model that starts processes without end
+# fails the build rather than the computer.
+BUILD_TASKS_FLOOR = 1024
+TASKS_PER_PROCESSOR = 8
 # What DuckDB writes past its memory limit: at most this share of what the
 # build may write, and never more than the memory limit (DuckDB's own
 # default is 90% of the free space). DuckDB never lets its spill files pass
@@ -1259,6 +1266,7 @@ def build_project(
     hidden: tuple[Path, ...] = (),
     timeout: float = BUILD_TIMEOUT_SECONDS,
     memory: int | None = None,
+    tasks: int | None = None,
 ) -> tuple[int | None, dict | None, str]:
     """Run ``dbt build`` on the project into a new database under workdir.
 
@@ -1274,7 +1282,9 @@ def build_project(
     write at most ``spill_limit`` bytes of its work to disk, half what the
     build may write. No file the build writes can grow past half the free
     space on workdir's disk when it starts (``build_disk``), and a build
-    whose writes in workdir pass that in all is stopped. Returns
+    whose writes in workdir pass that in all is stopped. A build whose
+    processes run more than ``tasks`` threads at once (by default
+    ``build_tasks``) is stopped. Returns
     the exit status (None for a stopped build), the parsed
     ``run_results.json`` if dbt wrote one in time, and the end of what dbt
     printed.
@@ -1284,6 +1294,7 @@ def build_project(
             'dbt is not installed; install it with: pip install "dbt-core~=1.12" "dbt-duckdb~=1.11"'
         )
     memory = build_memory() if memory is None else memory
+    tasks = build_tasks() if tasks is None else tasks
     profiles = workdir / "profiles"
     profiles.mkdir(parents=True)
     disk = build_disk(workdir)
@@ -1345,6 +1356,7 @@ def build_project(
         memory,
         disk,
         workdir,
+        tasks,
     )
     run_results = None
     results_file = target / "run_results.json"
@@ -1363,6 +1375,11 @@ def build_memory() -> int:
     except (ValueError, OSError):
         physical = 0
     return max(BUILD_MEMORY_FLOOR, physical // 2)
+
+
+def build_tasks() -> int:
+    """How many processes and threads a build may run at once: 1,024, or eight per processor."""
+    return max(BUILD_TASKS_FLOOR, TASKS_PER_PROCESSOR * (os.cpu_count() or 1))
 
 
 def build_disk(folder: Path) -> int:
@@ -1403,6 +1420,7 @@ def _build(
     memory: int | None = None,
     disk: int | None = None,
     workspace: Path | None = None,
+    tasks: int | None = None,
 ) -> tuple[int | None, str]:
     """Run a build in its own process group; stop the group at the end.
 
@@ -1416,12 +1434,14 @@ def _build(
     stopped. With ``disk`` as well, no file they write can grow past that
     many bytes; a write past it fails inside the build. With ``workspace``
     too, a build whose writes there grow past ``disk`` bytes in all, or that
-    makes more than ``WORK_FOLDER_ENTRIES`` files there, is stopped.
+    makes more than ``WORK_FOLDER_ENTRIES`` files there, is stopped. With
+    ``tasks``, a build whose processes run more than that many threads
+    together is stopped.
     """
     if memory is not None:
         command = limited(command, memory, disk)
-    watch = memory is not None
-    watch_disk = watch and disk is not None and workspace is not None
+    watch = memory is not None or tasks is not None
+    watch_disk = memory is not None and disk is not None and workspace is not None
     before = (written(workspace) or 0) if watch_disk else 0
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(
@@ -1444,10 +1464,17 @@ def _build(
                 except subprocess.TimeoutExpired:
                     if not watch:
                         continue
-                    if tree_memory(process.pid) > memory:
+                    held, running = tree_usage(process.pid)
+                    if memory is not None and held > memory:
                         stop = (
                             f"the gate stopped the build: its processes held more than "
                             f"{size_text(memory)} of memory together"
+                        )
+                        break
+                    if tasks is not None and running > tasks:
+                        stop = (
+                            f"the gate stopped the build: it ran more than {tasks:,} "
+                            "processes and threads at once"
                         )
                         break
                     if not watch_disk:
