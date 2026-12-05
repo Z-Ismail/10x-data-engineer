@@ -31,7 +31,10 @@ least 4 GiB; a gate build's processes in all, too), and DuckDB may write
 at most as much to disk (less when the disk is short), so a test project
 or contract should not need more. A gate
 build may write at most half the work folder's free disk, and is stopped
-past it. In the sandbox `/dev` and every folder that only hides something
+past it; it may run at most 1,024 processes and threads at once, and as an
+ordinary user in the sandbox a process past that is refused, so a test
+model should start few processes. In the sandbox `/dev` and every folder
+that only hides something
 are read-only, and the home folder, `/tmp`, `/var/tmp` and `/dev/shm` each
 hold at most a sixteenth of the computer's memory (at least 256 MiB), so a
 stand-in or test model should write its files to its own folder. Agents

@@ -23,6 +23,15 @@ Notable changes to this project.
 
 ### Security
 
+- A gate build could start processes without end, each holding little
+  memory, and use up the computer's process numbers. Each build may now
+  run at most 1,024 processes and threads at once (eight per processor on
+  larger computers): inside the sandbox the limit is set with
+  `RLIMIT_NPROC` once bubblewrap has made the build's own user namespace,
+  so a process past it fails inside the build and only the build's own
+  processes count, and every half second the gate stops a build whose
+  processes run more than that together (the only guard when run as root
+  or with `--unisolated`).
 - A gate build's memory limit applied to each of its processes, not to all
   of them together, and did not count shared memory: a model that started
   many processes, each under the limit, could still take the computer's

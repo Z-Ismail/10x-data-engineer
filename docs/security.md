@@ -110,6 +110,21 @@ map, and, in the sandbox, one whose processes leave its session; a build
 whose children share their parent's pages, which would pass the limit if
 each counted them in full, finishes.
 
+A build may also run at most 1,024 processes and threads at once (eight per
+processor on a computer with more than 128), so a model that starts processes
+without end cannot use up the computer's process numbers. The kernel counts
+`RLIMIT_NPROC` in each user namespace, so the limit is set inside the
+sandbox, once bubblewrap has made the build's namespace, and counts only the
+build's own processes, not the others you run; set before bubblewrap it
+would count all of them. A model's process past it is refused inside the
+build ("Resource temporarily unavailable"), and the model cannot raise the
+limit. Every half second the gate also counts the threads of all of the
+build's processes and stops the build past the limit. The tests start
+processes and threads past a small limit, in the sandbox and outside it,
+and build a real project whose Python model starts 200 processes, which
+fails; as an ordinary user, a build under the limit still runs with more of
+your own processes outside the sandbox than the limit allows.
+
 Each build may also write at most half the free space on its work folder's
 disk when it starts. No file the build or anything it starts writes can
 grow past that (`RLIMIT_FSIZE`, inherited inside the sandbox, where a model
@@ -370,7 +385,11 @@ What the sandbox does not cover yet:
   processes can pass the limit together by what they take in that time
   before the build is stopped (one process cannot pass its own limit), and
   a build run with `--unisolated` loses sight of a process that leaves its
-  session and its parent; the number of processes is not limited. Its
+  session and its parent. Run as root, where bubblewrap makes no user
+  namespace and the kernel does not apply `RLIMIT_NPROC`, or with
+  `--unisolated`, a build's number of processes and threads is checked only
+  every half second, so a model can start many more in that time (about
+  2,000 in a test) before the build is stopped. Its
   disk use is checked every half second, so a model writing many files can
   pass the limit by what it writes in that time before it is stopped (one
   file cannot), and a build run with `--unisolated` is checked only in its

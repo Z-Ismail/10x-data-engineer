@@ -190,6 +190,18 @@ model, as long as the rest of the build has written less than the other
 half.
 Graph runs use the default.
 
+Each build may run at most 1,024 processes and threads at once, or eight
+per processor on a computer with more than 128. In the sandbox, where
+bubblewrap gives an ordinary user a namespace of its own, the build starts
+with that limit (`RLIMIT_NPROC`, less four for bubblewrap itself), counted
+only for the build's own processes, so a model's process past it fails
+inside the build with "Resource temporarily unavailable" and the model
+fails. Every half second the gate also counts the threads of all the
+build's processes and stops a build past the limit; the `build` check
+fails with the reason. That look is the only guard when the gate runs as
+root (the kernel does not apply the limit to root) or with `--unisolated`.
+Graph runs use the default.
+
 Each build may write at most half the free space on its work folder's disk
 when it starts: no file it writes can grow past that (a write past it fails
 with "File too large"), and the gate looks at the work folder every half
