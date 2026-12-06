@@ -36,8 +36,11 @@ ordinary user in the sandbox a process past that is refused, so a test
 model should start few processes. In the sandbox `/dev` and every folder
 that only hides something
 are read-only, and the home folder, `/tmp`, `/var/tmp` and `/dev/shm` each
-hold at most a sixteenth of the computer's memory (at least 256 MiB), so a
-stand-in or test model should write its files to its own folder. Agents
+hold at most a sixteenth of the computer's memory (at least 256 MiB) and,
+in a gate build, 100,000 files together, so a stand-in or test model should
+write its files to its own folder. Nothing in the sandbox can make a user
+namespace of its own (`unshare` fails with "No space left on device")
+unless the tests run as root or bubblewrap is older than 0.8.0. Agents
 keep the network, but each
 socket in `/run` and `/var/run` is covered for them, so a stand-in must not
 expect to reach a service's socket there. An agent starts through a launcher

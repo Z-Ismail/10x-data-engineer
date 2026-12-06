@@ -242,7 +242,24 @@ and every folder that only hides something (a hidden folder, `/run/user`,
 so nothing can be written to them. The sizes need bubblewrap 0.7.0 or
 later, installed without setuid; with an older or setuid bubblewrap the
 covering folders are still read-only but the others are not sized, and the
-run's report says so ("not size-limited").
+run's report says so ("not size-limited"). Empty files take no room in a
+folder's size but about 1 KiB each of the kernel's memory, so the gate also
+counts the files in a build's four writable folders every half second (from
+each folder's own file system, through one of the build's processes) and
+stops a build that has made more than 100,000 there together.
+
+Nothing in the sandbox can make a user namespace of its own: bubblewrap
+starts every agent, gate build and count with `--unshare-user
+--disable-userns`. Otherwise a process could make one, gain every
+capability inside it, and mount an in-memory folder of its own of half the
+computer's memory, past the sizes above and out of the gate's sight (a test
+did this as an ordinary user and as root). It needs bubblewrap 0.8.0 or
+later, installed without setuid, and a runner that is not root: as root a
+namespace of its own would hide other users' files from the build, so root
+runs go without it. The run's report says which ("they cannot make
+namespaces of their own", or why not). The tests try to make a user and
+mount namespace in the real sandbox, with and without the network, and
+check it is refused, and allowed without the option.
 
 The graph run (`python -m tenx.run`) uses the same sandbox for its agents
 and the gate's builds. Its checkpoint file, attempt manifests and spending
@@ -396,12 +413,16 @@ What the sandbox does not cover yet:
   work folder and could raise its file-size limit if run as root. The
   sandbox's folders in memory are counted apart from it: with a sized
   bubblewrap a build can take at most a quarter of the memory more through
-  them, and each can still hold many empty files, which take kernel memory
-  their size does not count; with bubblewrap before 0.7.0 or setuid they
-  are not sized, so a hostile model can fill the memory through them until
-  the build is stopped. The contract's counting
-  process has the same memory limit, and its spill and file-size limits
-  cannot be raised.
+  them, and up to 100,000 empty files between them, about 100 MiB of the
+  kernel's memory, checked every half second; with bubblewrap before 0.7.0
+  or setuid they are not sized, so a hostile model can fill the memory
+  through them until the build is stopped. Run as root, with bubblewrap
+  before 0.8.0 or setuid, a process in the sandbox (an agent's command or a
+  model in a build) can make a user namespace of its own and mount an
+  unsized in-memory folder there, which no limit counts. An agent's own
+  folders are counted by nothing: the agents have no memory limit yet. The
+  contract's counting process has the same memory limit, and its spill and
+  file-size limits cannot be raised.
 - An agent can read and change its own sign-in file, as Claude Code itself
   must, and with network access could send the token out.
 
