@@ -5,11 +5,13 @@ starts many processes, each under it. These functions find a process's
 whole tree from ``/proc`` and add up the memory its processes hold, each
 counted for its share of the pages it shares with others, and how many
 processes and threads it runs, so that a caller can stop the tree when
-either passes a limit.
+either passes a limit. They also count the files in a sandbox's folders
+held in memory, which no limit on a process counts.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 PROC = Path("/proc")
@@ -104,9 +106,48 @@ def tree_usage(root: int, proc: Path = PROC) -> tuple[int, int]:
     Each process counts for its threads (a process is at least one).
     A ``root`` that has gone counts as one thread holding nothing.
     """
+    return tree_look(root, proc)[:2]
+
+
+def tree_look(root: int, proc: Path = PROC) -> tuple[int, int, set[int]]:
+    """``tree_usage`` and the processes of ``root``'s tree, from the same look."""
     found = _tree(root, _scan(proc))
     held = sum(memory(pid, proc) or 0 for pid in found)
-    return held, sum(found.values())
+    return held, sum(found.values()), set(found)
+
+
+def folder_files(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -> int:
+    """How many files and folders a sandbox's in-memory ``folders`` hold, in all.
+
+    ``folders`` are paths as the sandbox sees them; each is the top of a
+    file system of its own (one empty folder bubblewrap made in memory).
+    They are reached through the root of the first of ``pids`` that runs in
+    another mount namespace than this process, and each one's count of
+    used file entries is read from the file system itself, not by walking
+    it. The folder itself is not counted. 0 when no process of ``pids`` is
+    in another mount namespace, and for a folder whose count cannot be read
+    or that has no limit on its entries.
+    """
+    try:
+        own = os.readlink(proc / "self" / "ns" / "mnt")
+    except OSError:
+        return 0
+    for pid in sorted(pids):
+        try:
+            if os.readlink(proc / str(pid) / "ns" / "mnt") == own:
+                continue
+        except OSError:
+            continue
+        total = 0
+        for folder in folders:
+            try:
+                found = os.statvfs(proc / str(pid) / "root" / folder.relative_to("/"))
+            except (OSError, ValueError):
+                continue
+            if found.f_files:
+                total += max(0, found.f_files - found.f_ffree - 1)
+        return total
+    return 0
 
 
 def _numbered(proc: Path) -> list[str]:
