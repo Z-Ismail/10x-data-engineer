@@ -483,6 +483,16 @@ class Bubblewrap:
         arguments += ["--unshare-pid", "--die-with-parent", "--chdir", str(workspace), "--"]
         return arguments + list(command)
 
+    def memory_folders(self) -> tuple[Path, ...]:
+        """The in-memory folders a command may write to, as it sees them.
+
+        Each is a file system of its own that bubblewrap makes empty: the
+        home folder, each scratch folder that exists, and /dev/shm.
+        """
+        home = Path(self.home).resolve()
+        scratch = [path for path in (home, *self.scratch) if path.is_dir()]
+        return (*dict.fromkeys(scratch), Path("/dev/shm"))
+
     def _sized(self) -> list[str]:
         """What sizes the next in-memory folder, where bubblewrap can."""
         if self.memory_folder_size is None:
