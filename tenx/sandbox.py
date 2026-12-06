@@ -63,6 +63,13 @@ CHECK_SECONDS = 30
 # most; the ones that only hide something are read-only.
 MEMORY_FOLDER_SHARE = 16
 MEMORY_FOLDER_FLOOR = 256 * 1024**2
+# A process that may make a user namespace of its own gets every capability
+# inside it: it could mount an in-memory folder of its own, sized by no
+# limit and seen by nothing that watches the sandbox, and reach kernel code
+# an unprivileged process cannot. bubblewrap's --disable-userns (0.8.0 and
+# later, with --unshare-user) keeps everything in the sandbox from making
+# one.
+NO_NESTED_NAMESPACES = ["--unshare-user", "--disable-userns"]
 # A socket bound to an abstract name has no file to cover: it belongs to the
 # network, which agents share with the computer. Landlock (Linux 6.12 and
 # later, its ABI 6) can keep a process and its children from connecting to
@@ -291,6 +298,20 @@ def sizes_folders(executable: str) -> bool:
     ``--size`` arrived in bubblewrap 0.7.0 and is refused when bubblewrap is
     installed setuid.
     """
+    return _lists(executable, "--size")
+
+
+def disables_userns(executable: str) -> bool:
+    """Whether this bubblewrap can keep a sandbox from making user namespaces.
+
+    ``--disable-userns`` arrived in bubblewrap 0.8.0; setuid bubblewrap is
+    treated as without it.
+    """
+    return _lists(executable, "--disable-userns")
+
+
+def _lists(executable: str, option: str) -> bool:
+    """Whether a bubblewrap that is not setuid lists ``option`` in its help."""
     try:
         if os.stat(executable).st_mode & stat.S_ISUID:
             return False
@@ -304,7 +325,7 @@ def sizes_folders(executable: str) -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return any(line.split()[:1] == ["--size"] for line in shown.stdout.splitlines())
+    return any(line.split()[:1] == [option] for line in shown.stdout.splitlines())
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -355,6 +376,11 @@ class Bubblewrap:
     # folder, the scratch folders and /dev/shm). None where bubblewrap cannot
     # size them (before 0.7.0, or setuid); default_sandbox sets it otherwise.
     memory_folder_size: int | None = None
+    # Keep commands from making user namespaces of their own. False where
+    # bubblewrap cannot (before 0.8.0, or setuid) or the runner is root, who
+    # would lose access to other users' files in a namespace of its own;
+    # default_sandbox sets it otherwise.
+    disable_userns: bool = False
     name: str = "bubblewrap"
     isolated: bool = True
 
@@ -410,7 +436,10 @@ class Bubblewrap:
             if flag == "--bind" or any(_inside(path, masked) for masked in masks)
         ]
         binds.sort(key=lambda bind: _order(bind[0]))
-        arguments = [self.executable, "--ro-bind", "/", "/", "--dev", "/dev"]
+        arguments = [self.executable]
+        if self.disable_userns:
+            arguments += NO_NESTED_NAMESPACES
+        arguments += ["--ro-bind", "/", "/", "--dev", "/dev"]
         # /dev/shm is otherwise a folder in /dev's own unsized in-memory folder.
         arguments += [*self._sized(), "--tmpfs", "/dev/shm", "--proc", "/proc"]
         # Every in-memory folder that only covers is made read-only once all
@@ -453,6 +482,16 @@ class Bubblewrap:
             arguments.append("--unshare-net")
         arguments += ["--unshare-pid", "--die-with-parent", "--chdir", str(workspace), "--"]
         return arguments + list(command)
+
+    def memory_folders(self) -> tuple[Path, ...]:
+        """The in-memory folders a command may write to, as it sees them.
+
+        Each is a file system of its own that bubblewrap makes empty: the
+        home folder, each scratch folder that exists, and /dev/shm.
+        """
+        home = Path(self.home).resolve()
+        scratch = [path for path in (home, *self.scratch) if path.is_dir()]
+        return (*dict.fromkeys(scratch), Path("/dev/shm"))
 
     def _sized(self) -> list[str]:
         """What sizes the next in-memory folder, where bubblewrap can."""
@@ -527,9 +566,16 @@ class Bubblewrap:
         else:
             mib = self.memory_folder_size // 1024**2
             memory = f"each of their temporary folders in memory holds at most {mib} MiB"
+        if self.disable_userns:
+            nested = "they cannot make namespaces of their own"
+        else:
+            nested = (
+                "they are not kept from making namespaces of their own (needs bubblewrap "
+                "0.8.0 or later, not setuid, not run as root)"
+            )
         return (
             "bubblewrap: the agents and the gate's builds see only their own folder "
-            f"and the files their work needs; {unix}, and {abstract}; {memory}"
+            f"and the files their work needs; {unix}, and {abstract}; {memory}; {nested}"
         )
 
 
@@ -605,6 +651,7 @@ def default_sandbox(unisolated: bool = False, platform: str | None = None) -> Sa
         scope_abstract_sockets=landlock_abi() >= LANDLOCK_SCOPE_ABI,
         unix_socket_filter=seccomp.unix_socket_filter(machine()),
         memory_folder_size=memory_folder_size() if sizes_folders(executable) else None,
+        disable_userns=os.geteuid() != 0 and disables_userns(executable),
     )
     check(sandbox)
     return sandbox

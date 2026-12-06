@@ -23,6 +23,17 @@ Notable changes to this project.
 
 ### Security
 
+- A process in the sandbox (an agent's command or a model in a gate build)
+  could make a user namespace of its own and mount an in-memory folder
+  there of half the computer's memory, past the sandbox folders' sizes and
+  every limit the gate watches. bubblewrap now starts every sandboxed
+  command with `--unshare-user --disable-userns`, where bubblewrap has it
+  (0.8.0 or later, not setuid) and the runner is not root; the run's report
+  says whether it applies.
+- A gate build could fill its in-memory folders with empty files, which
+  take the kernel's memory but no room in a folder's size. The gate now
+  counts the files in a sandboxed build's home, `/tmp`, `/var/tmp` and
+  `/dev/shm` every half second and stops a build past 100,000 together.
 - A gate build could start processes without end, each holding little
   memory, and use up the computer's process numbers. Each build may now
   run at most 1,024 processes and threads at once (eight per processor on

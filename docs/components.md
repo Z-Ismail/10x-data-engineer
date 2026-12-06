@@ -207,7 +207,14 @@ when it starts: no file it writes can grow past that (a write past it fails
 with "File too large"), and the gate looks at the work folder every half
 second and stops a build that has written more than that there in all, or
 made more than 100,000 files (`the gate stopped the build: it wrote more
-than ... to its work folder`).
+than ... to its work folder`). In the sandbox the gate also counts the
+files in the build's home, `/tmp`, `/var/tmp` and `/dev/shm`, which are held
+in memory, and stops a build that has made more than 100,000 there
+together (`it made more than 100,000 files in its temporary folders in
+memory`). Where bubblewrap has `--disable-userns` (0.8.0 or later, not
+setuid) and the gate is not run as root, nothing in a build can make a
+user namespace of its own, so it cannot mount a folder of its own past
+these limits.
 
 What to expect is declared in a JSON file that is kept outside the dbt
 project, so the checks cannot be edited by whoever writes the models:

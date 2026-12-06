@@ -111,7 +111,7 @@ from pathlib import Path
 
 import duckdb
 
-from tenx.processes import tree_usage
+from tenx.processes import folder_files, tree_look
 from tenx.profile import (
     ProfileError,
     discover,
@@ -121,6 +121,7 @@ from tenx.profile import (
     table_name,
 )
 from tenx.sandbox import (
+    Bubblewrap,
     Mounts,
     Sandbox,
     SandboxError,
@@ -167,6 +168,11 @@ DISK_CHECK_SECONDS = 0.5
 # bounds how long each look takes, and keeps a build from using up the
 # disk's file entries with empty files.
 WORK_FOLDER_ENTRIES = 100_000
+# A sandboxed build that makes more files than this in its folders held in
+# memory (its home, /tmp, /var/tmp and /dev/shm, together) is stopped. Each
+# takes about 1 KiB of the kernel's memory, which the folders' sizes and the
+# limits on the build's processes do not count.
+MEMORY_FOLDER_ENTRIES = 100_000
 # How much memory one dbt build may use: half the computer's memory, so a
 # model that takes memory without end fails the build rather than the
 # computer, and never less than this, so builds work on a small computer.
@@ -1389,6 +1395,7 @@ def build_project(
         disk,
         workdir,
         tasks,
+        sandbox.memory_folders() if isinstance(sandbox, Bubblewrap) else (),
     )
     run_results = None
     results_file = target / "run_results.json"
@@ -1459,6 +1466,7 @@ def _build(
     disk: int | None = None,
     workspace: Path | None = None,
     tasks: int | None = None,
+    memory_folders: tuple[Path, ...] = (),
 ) -> tuple[int | None, str]:
     """Run a build in its own process group; stop the group at the end.
 
@@ -1474,7 +1482,10 @@ def _build(
     too, a build whose writes there grow past ``disk`` bytes in all, or that
     makes more than ``WORK_FOLDER_ENTRIES`` files there, is stopped. With
     ``tasks``, a build whose processes run more than that many threads
-    together is stopped.
+    together is stopped. With ``memory_folders`` (the sandbox's writable
+    in-memory folders, as the build sees them) and either limit, a build
+    that makes more than ``MEMORY_FOLDER_ENTRIES`` files in them together
+    is stopped.
     """
     if memory is not None:
         command = limited(command, memory, disk)
@@ -1502,7 +1513,7 @@ def _build(
                 except subprocess.TimeoutExpired:
                     if not watch:
                         continue
-                    held, running = tree_usage(process.pid)
+                    held, running, pids = tree_look(process.pid)
                     if memory is not None and held > memory:
                         stop = (
                             f"the gate stopped the build: its processes held more than "
@@ -1513,6 +1524,15 @@ def _build(
                         stop = (
                             f"the gate stopped the build: it ran more than {tasks:,} "
                             "processes and threads at once"
+                        )
+                        break
+                    if (
+                        memory_folders
+                        and folder_files(pids, memory_folders) > MEMORY_FOLDER_ENTRIES
+                    ):
+                        stop = (
+                            f"the gate stopped the build: it made more than "
+                            f"{MEMORY_FOLDER_ENTRIES:,} files in its temporary folders in memory"
                         )
                         break
                     if not watch_disk:
