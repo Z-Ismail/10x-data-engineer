@@ -265,8 +265,8 @@ Nothing in the sandbox can make a namespace of its own. Otherwise a process
 could make a user namespace, gain every capability inside it, and mount an
 in-memory folder of its own of half the computer's memory, past the sizes
 above and out of the gate's sight (a test did this as an ordinary user and
-as root). On x86_64 and aarch64 the seccomp filter described below refuses it for
-every agent, gate build and count, as Docker's default filter does:
+as root). On x86_64 and aarch64 the seccomp filter described below refuses
+it for every agent, gate build and count, as Docker's default filter does:
 `unshare` and `setns` are refused, `clone` with any namespace flag is
 refused, and `clone3`, whose flags a filter cannot read, is answered as
 missing so that the C library uses `clone` instead. Where bubblewrap is
