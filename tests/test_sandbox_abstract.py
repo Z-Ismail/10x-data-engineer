@@ -134,7 +134,8 @@ class ScopeCommandTest(unittest.TestCase):
         work, home = str(self.work), str(self.home)
         start = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/dev/shm"]
         start += ["--proc", "/proc", "--tmpfs", home, "--bind", work, work]
-        end = ["--remount-ro", "/dev", "--unshare-pid", "--die-with-parent", "--chdir", work, "--"]
+        end = ["--remount-ro", "/dev", "--unshare-pid", "--die-with-parent", "--cap-drop", "ALL"]
+        end += ["--chdir", work, "--"]
         self.assertEqual(plain[: plain.index("--") + 1], start + end)
         shown = ["--ro-bind", str(python), str(python)]
         self.assertEqual(scoped[: scoped.index("--") + 1], start + shown + end)

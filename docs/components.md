@@ -211,10 +211,11 @@ than ... to its work folder`). In the sandbox the gate also counts the
 files in the build's home, `/tmp`, `/var/tmp` and `/dev/shm`, which are held
 in memory, and stops a build that has made more than 100,000 there
 together (`it made more than 100,000 files in its temporary folders in
-memory`). Where bubblewrap has `--disable-userns` (0.8.0 or later, not
-setuid) and the gate is not run as root, nothing in a build can make a
-user namespace of its own, so it cannot mount a folder of its own past
-these limits.
+memory`). Nothing in a build keeps a capability, even when the gate is run
+as root, and nothing can make a namespace of its own (the seccomp filter on
+x86_64 and aarch64, and `--disable-userns` where bubblewrap has it and the
+gate is not run as root), so it cannot undo the sandbox's mounts or mount a
+folder of its own past these limits.
 
 What to expect is declared in a JSON file that is kept outside the dbt
 project, so the checks cannot be edited by whoever writes the models:

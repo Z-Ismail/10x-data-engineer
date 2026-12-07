@@ -248,18 +248,36 @@ counts the files in a build's four writable folders every half second (from
 each folder's own file system, through one of the build's processes) and
 stops a build that has made more than 100,000 there together.
 
-Nothing in the sandbox can make a user namespace of its own: bubblewrap
-starts every agent, gate build and count with `--unshare-user
---disable-userns`. Otherwise a process could make one, gain every
-capability inside it, and mount an in-memory folder of its own of half the
-computer's memory, past the sizes above and out of the gate's sight (a test
-did this as an ordinary user and as root). It needs bubblewrap 0.8.0 or
-later, installed without setuid, and a runner that is not root: as root a
-namespace of its own would hide other users' files from the build, so root
-runs go without it. The run's report says which ("they cannot make
-namespaces of their own", or why not). The tests try to make a user and
-mount namespace in the real sandbox, with and without the network, and
-check it is refused, and allowed without the option.
+Nothing in the sandbox keeps a capability, even when you run as root:
+bubblewrap is started with `--cap-drop ALL`. Run as root, bubblewrap
+otherwise leaves the sandboxed command every capability you have, and with
+them an agent's command or a model in a gate build could unmount the cover
+over a hidden file and read it, or remount your root folder read-write and
+write outside the sandbox (tests did both as root without the option). An
+ordinary user's sandbox never had capabilities. bubblewrap carries on
+without saying so if it is refused when dropping them, as in a container
+whose own filter forbids it, so the start-up check reads them from inside
+the sandbox and refuses a sandbox that keeps any ("commands in it keep
+capabilities"). A root user's builds can no longer read other users' files
+that only their owner may read. CI runs these tests as root as well.
+
+Nothing in the sandbox can make a namespace of its own. Otherwise a process
+could make a user namespace, gain every capability inside it, and mount an
+in-memory folder of its own of half the computer's memory, past the sizes
+above and out of the gate's sight (a test did this as an ordinary user and
+as root). On x86_64 and aarch64 the seccomp filter described below refuses
+it for every agent, gate build and count, as Docker's default filter does:
+`unshare` and `setns` are refused, `clone` with any namespace flag is
+refused, and `clone3`, whose flags a filter cannot read, is answered as
+missing so that the C library uses `clone` instead. Where bubblewrap is
+0.8.0 or later, installed without setuid, and the runner is not root,
+bubblewrap also starts every command with `--unshare-user
+--disable-userns`; root runs go without that, since a namespace of its own
+would hide other users' files from the build. The run's report says whether
+commands can make namespaces ("they cannot make namespaces of their own",
+or why not). The tests try to make a user and mount namespace in the real
+sandbox, with and without the network, with each layer alone, and check it
+is refused, and allowed with neither.
 
 The graph run (`python -m tenx.run`) uses the same sandbox for its agents
 and the gate's builds. Its checkpoint file, attempt manifests and spending
@@ -416,10 +434,11 @@ What the sandbox does not cover yet:
   them, and up to 100,000 empty files between them, about 100 MiB of the
   kernel's memory, checked every half second; with bubblewrap before 0.7.0
   or setuid they are not sized, so a hostile model can fill the memory
-  through them until the build is stopped. Run as root, with bubblewrap
-  before 0.8.0 or setuid, a process in the sandbox (an agent's command or a
-  model in a build) can make a user namespace of its own and mount an
-  unsized in-memory folder there, which no limit counts. An agent's own
+  through them until the build is stopped. On machines other than x86_64
+  and aarch64, run as root or with bubblewrap before 0.8.0 or setuid, a
+  process in the sandbox (an agent's command or a model in a build) can
+  make a user namespace of its own and mount an unsized in-memory folder
+  there, which no limit counts. An agent's own
   folders are counted by nothing: the agents have no memory limit yet. The
   contract's counting process has the same memory limit, and its spill and
   file-size limits cannot be raised.

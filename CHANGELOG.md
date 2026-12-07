@@ -23,6 +23,21 @@ Notable changes to this project.
 
 ### Security
 
+- Run as root, bubblewrap left every sandboxed command the capabilities
+  root has, so an agent's command or a model in a gate build could unmount
+  the cover over a hidden file and read it (the gate's declaration, for
+  one), or remount the root folder read-write and write outside the
+  sandbox. Every sandboxed command now starts with `--cap-drop ALL`, and
+  the start-up check refuses a sandbox whose commands still keep a
+  capability, which bubblewrap does not report when it is refused. Runs as
+  an ordinary user were not affected. Root runs can no longer read other
+  users' files that only their owner may read.
+- The seccomp filter in every sandboxed command (x86_64 and aarch64) now
+  also refuses new namespaces: `unshare`, `setns` and `clone` with a
+  namespace flag are refused and `clone3` is answered as missing, so the C
+  library falls back to `clone`. Root runs, and bubblewrap before 0.8.0 or
+  setuid, could still make a user namespace and mount an unsized in-memory
+  folder in it.
 - A process in the sandbox (an agent's command or a model in a gate build)
   could make a user namespace of its own and mount an in-memory folder
   there of half the computer's memory, past the sandbox folders' sizes and
