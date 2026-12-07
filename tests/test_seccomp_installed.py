@@ -1,10 +1,12 @@
-"""Tests for the Unix socket filter installed in a real process.
+"""Tests for the filter installed in a real process.
 
 The filter is installed in a child process, which tries each way to get a
-Unix socket; a filter that allows everything is the positive control.
+Unix socket or a namespace of its own; a filter that allows everything is
+the positive control.
 """
 
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -54,6 +56,46 @@ child = subprocess.run(
 found["child"] = "made" if child.returncode == 0 else "refused"
 print(json.dumps(found))
 """
+
+# Installs the filter, then tries each way to a namespace of its own, and
+# checks that threads and child processes still start; prints what happened
+# as JSON. A raw clone that succeeds returns 0 in the child, which leaves.
+NAMESPACE_PROBE = """
+import ctypes, json, os, subprocess, sys, threading
+
+PROGRAM = bytes.fromhex(sys.argv[1])
+exec(sys.argv[2])
+libc = ctypes.CDLL(None, use_errno=True)
+CLONE, CLONE3, SETNS = {numbers}
+NEWUSER, NEWNS, SIGCHLD = 0x10000000, 0x00020000, 17
+found = {{}}
+
+
+def outcome(result):
+    return "made" if result >= 0 else ctypes.get_errno()
+
+
+# clone first: after unshare this process is in a namespace that maps no
+# user, where the kernel refuses a namespace inside it.
+child = libc.syscall(CLONE, NEWUSER | SIGCHLD, 0, 0, 0, 0)
+if child == 0:
+    os._exit(0)
+if child > 0:
+    os.waitpid(child, 0)
+found["clone"] = outcome(child)
+found["unshare"] = outcome(libc.unshare(NEWUSER | NEWNS))
+found["clone3"] = outcome(libc.syscall(CLONE3, None, 0))
+found["setns"] = outcome(libc.syscall(SETNS, -1, 0))
+ran = []
+worker = threading.Thread(target=ran.append, args=("thread",))
+worker.start()
+worker.join()
+found["thread"] = ran == ["thread"]
+found["child"] = subprocess.run([sys.executable, "-c", "print(1)"], capture_output=True).stdout
+found["child"] = found["child"].decode().strip()
+print(json.dumps(found))
+"""
+NUMBERS = {"x86_64": (56, 435, 308), "aarch64": (220, 435, 268)}
 
 
 @unittest.skipUnless(
@@ -106,6 +148,55 @@ class InstalledTest(unittest.TestCase):
         )
         self.assertNotEqual(finished.returncode, 0)
         self.assertIn("OSError", finished.stderr)
+
+    def namespace_probe(self, program: bytes) -> dict:
+        numbers = NUMBERS[
+            {"amd64": "x86_64", "arm64": "aarch64"}.get(
+                platform.machine().lower(), platform.machine().lower()
+            )
+        ]
+        finished = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                NAMESPACE_PROBE.format(numbers=numbers),
+                program.hex(),
+                install_source,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(finished.returncode, 0, finished.stderr)
+        return json.loads(finished.stdout)
+
+    def test_no_namespace_of_its_own_yet_threads_and_children_start(self):
+        found = self.namespace_probe(unix_socket_filter(platform.machine()))
+        self.assertEqual(
+            found,
+            {
+                "unshare": 1,
+                "clone": 1,
+                "clone3": 38,
+                "setns": 1,
+                "thread": True,
+                "child": "1",
+            },
+        )
+
+    def test_without_the_filter_each_namespace_call_reaches_the_kernel(self):
+        found = self.namespace_probe(assemble([(0x06, 0x7FFF0000)]))
+        # As root a namespace is made. An ordinary user's may be refused by
+        # the computer itself (EPERM or ENOSPC), so the calls that always
+        # tell the filter apart are these two: the kernel refuses clone3
+        # with no arguments (EINVAL) and setns with no file (EBADF).
+        made = ("made", 1, 28) if os.geteuid() else ("made",)
+        self.assertIn(found["unshare"], made)
+        self.assertIn(found["clone"], made)
+        self.assertEqual(found["clone3"], 22)
+        self.assertEqual(found["setns"], 9)
 
     @unittest.skipUnless(platform.machine() == "x86_64", "the 32-bit entry is on x86_64")
     def test_the_32_bit_entry_is_closed(self):

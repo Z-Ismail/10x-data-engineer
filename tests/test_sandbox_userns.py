@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import shlex
 import stat
 import subprocess
@@ -22,6 +23,7 @@ from tenx.sandbox import (
     disables_userns,
     python_folders,
 )
+from tenx.seccomp import unix_socket_filter
 
 USERNS_HELP = (
     "    --disable-userns             Disable further use of user namespaces inside sandbox"
@@ -123,13 +125,18 @@ class DefaultSandboxTest(unittest.TestCase):
         self.assertFalse(sandbox.disable_userns)
         self.assertTrue(
             sandbox.describe().endswith(
-                "; they are not kept from making namespaces of their own (needs bubblewrap "
-                "0.8.0 or later, not setuid, not run as root)"
+                "; they are not kept from making namespaces of their own (needs the seccomp "
+                "filter, on x86_64 or aarch64, or bubblewrap 0.8.0 or later, not setuid, "
+                "not run as root)"
             )
         )
 
     def test_off_for_root(self):
         self.assertFalse(self.sandbox(USERNS_HELP, root=True).disable_userns)
+
+    def test_the_filter_alone_keeps_them_from_namespaces_in_the_report(self):
+        sandbox = Bubblewrap("bwrap", unix_socket_filter=b"\x06" + b"\0" * 7)
+        self.assertTrue(sandbox.describe().endswith("; they cannot make namespaces of their own"))
 
     def test_a_bubblewrap_that_lists_it_but_fails_with_it_is_refused_at_start_up(self):
         with self.assertRaisesRegex(
@@ -153,15 +160,21 @@ with open(sys.argv[1], "w") as report:
 
 @needs_sandbox
 class RealSandboxTest(unittest.TestCase):
-    def run_probe(self, disable: bool):
-        """What the probe found, without and with the network."""
+    def run_probe(self, disable: bool, program: bytes | None = None):
+        """What the probe found, without and with the network.
+
+        The seccomp filter, which also refuses namespaces, is given only
+        when ``program`` is, so the bubblewrap option can be tested alone.
+        """
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         home, work = root / "home", root / "w"
         home.mkdir()
         work.mkdir()
-        sandbox = replace(default_sandbox(), home=home, disable_userns=disable)
+        sandbox = replace(
+            default_sandbox(), home=home, disable_userns=disable, unix_socket_filter=program
+        )
         command = [sys.executable, "-I", "-c", PROBE, str(work / "found.json")]
         for network in (False, True):
             mounts = Mounts(workspace=work, read_only=python_folders(), network=network)
@@ -176,6 +189,13 @@ class RealSandboxTest(unittest.TestCase):
     def test_without_it_a_process_can(self):
         for network, found in self.run_probe(disable=False):
             self.assertEqual(found["unshare"], "made", network)
+
+    @unittest.skipUnless(unix_socket_filter(platform.machine()), "no filter for this machine")
+    def test_the_filter_alone_keeps_a_process_from_one(self):
+        # As where bubblewrap cannot use the option: run as root, too old, setuid.
+        program = unix_socket_filter(platform.machine())
+        for network, found in self.run_probe(disable=False, program=program):
+            self.assertEqual(found["unshare"], "Operation not permitted", network)
 
 
 if __name__ == "__main__":

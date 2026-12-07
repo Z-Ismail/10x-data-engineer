@@ -1,4 +1,4 @@
-"""A system call filter that keeps a process from opening Unix sockets.
+"""A system call filter that keeps a process from Unix sockets and new namespaces.
 
 A Unix socket reaches whatever listens on it: Docker's socket gives control
 of the computer, a session bus runs programs, an ssh agent signs for the
@@ -13,6 +13,16 @@ talk to their own children and which cannot reach anything else. It refuses
 io_uring, which can open sockets without the ``socket`` call, and any call
 made through another architecture's entry (a 64-bit x86 program can make
 32-bit calls), where the numbers differ.
+
+It also keeps the process from making namespaces of its own. A new user
+namespace gives a process every capability inside it, enough to mount an
+in-memory folder that no limit sizes and to reach kernel code an
+unprivileged process cannot. bubblewrap can stop that itself only where it
+is new enough, not setuid and not run as root, and the filter covers the
+rest, as Docker's default filter does: ``unshare`` and ``setns`` are
+refused, ``clone`` with any namespace flag is refused, and ``clone3``,
+whose flags a filter cannot read, is answered as missing, so that the C
+library falls back to ``clone``.
 
 The program is classic BPF, as the kernel takes it; ``install_source`` is
 Python that installs a program in the process that runs it.
@@ -29,11 +39,13 @@ LOAD = 0x20  # BPF_LD | BPF_W | BPF_ABS
 EQUAL = 0x15  # BPF_JMP | BPF_JEQ | BPF_K
 AT_LEAST = 0x35  # BPF_JMP | BPF_JGE | BPF_K
 MASK = 0x54  # BPF_ALU | BPF_AND | BPF_K
+ANY_OF = 0x45  # BPF_JMP | BPF_JSET | BPF_K: true if any bit given is set
 RETURN = 0x06  # BPF_RET | BPF_K
 
 # What the filter returns: run the call, or fail it with an error number.
 ALLOW = 0x7FFF0000  # SECCOMP_RET_ALLOW
 ERROR = 0x00050000  # SECCOMP_RET_ERRNO, error number in the low 16 bits
+EPERM = 1
 EACCES = 13
 ENOSYS = 38
 
@@ -51,6 +63,12 @@ SOCKET_TYPE = 0xF
 IO_URING = (425, 428)
 # On x86_64, calls with this bit use the x32 numbering, under the same arch.
 X32_BIT = 0x40000000
+# clone3: the same number on every architecture.
+CLONE3 = 435
+# Every CLONE_NEW* flag clone takes (mount, cgroup, UTS, IPC, user, PID and
+# network); the time namespace's flag shares its bit with clone's exit
+# signal, so clone cannot ask for it.
+NAMESPACE_FLAGS = 0x7E020000
 
 
 @dataclass(frozen=True)
@@ -60,12 +78,19 @@ class Machine:
     arch: int  # AUDIT_ARCH_*
     socket: int
     socketpair: int
+    clone: int
+    unshare: int
+    setns: int
     x32: bool = False
 
 
 MACHINES = {
-    "x86_64": Machine(arch=0xC000003E, socket=41, socketpair=53, x32=True),
-    "aarch64": Machine(arch=0xC00000B7, socket=198, socketpair=199),
+    "x86_64": Machine(
+        arch=0xC000003E, socket=41, socketpair=53, clone=56, unshare=272, setns=308, x32=True
+    ),
+    "aarch64": Machine(
+        arch=0xC00000B7, socket=198, socketpair=199, clone=220, unshare=97, setns=268
+    ),
 }
 # What platform.machine() calls the same architectures elsewhere.
 MACHINES["amd64"] = MACHINES["x86_64"]
@@ -86,6 +111,10 @@ def filter_lines(machine: Machine) -> list[Line]:
     if machine.x32:
         lines.append((AT_LEAST, X32_BIT, "no_such_call", None))
     lines += [
+        (EQUAL, CLONE3, "no_such_call", None),
+        (EQUAL, machine.unshare, "no_namespace", None),
+        (EQUAL, machine.setns, "no_namespace", None),
+        (EQUAL, machine.clone, "clone", None),
         (EQUAL, machine.socket, "socket", None),
         (EQUAL, machine.socketpair, "socketpair", None),
         (AT_LEAST, IO_URING[0], None, "allow"),
@@ -99,12 +128,17 @@ def filter_lines(machine: Machine) -> list[Line]:
         (LOAD, ARGUMENTS + 8),
         (MASK, SOCKET_TYPE),
         (EQUAL, SOCK_STREAM, "allow", "refuse"),
+        "clone",
+        (LOAD, ARGUMENTS),
+        (ANY_OF, NAMESPACE_FLAGS, "no_namespace", "allow"),
         "allow",
         (RETURN, ALLOW),
         "no_such_call",
         (RETURN, ERROR | ENOSYS),
         "refuse",
         (RETURN, ERROR | EACCES),
+        "no_namespace",
+        (RETURN, ERROR | EPERM),
     ]
     return lines
 
@@ -139,7 +173,10 @@ def assemble(lines: list[Line]) -> bytes:
 
 
 def unix_socket_filter(machine: str) -> bytes | None:
-    """The filter for a machine as platform.machine() names it, or None if there is none."""
+    """The filter for a machine as platform.machine() names it, or None if there is none.
+
+    It refuses new namespaces as well as Unix sockets.
+    """
     known = MACHINES.get(machine.lower())
     return None if known is None else assemble(filter_lines(known))
 
