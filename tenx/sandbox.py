@@ -384,7 +384,8 @@ class Bubblewrap:
     # Keep commands from making user namespaces of their own. False where
     # bubblewrap cannot (before 0.8.0, or setuid) or the runner is root, who
     # would lose access to other users' files in a namespace of its own;
-    # default_sandbox sets it otherwise.
+    # default_sandbox sets it otherwise. The seccomp filter, where there is
+    # one, refuses new namespaces either way.
     disable_userns: bool = False
     # Leave commands no capabilities (NO_CAPABILITIES). Always on in use;
     # off only to show in tests what a root command could do without it.
@@ -577,12 +578,13 @@ class Bubblewrap:
         else:
             mib = self.memory_folder_size // 1024**2
             memory = f"each of their temporary folders in memory holds at most {mib} MiB"
-        if self.disable_userns:
+        if self.disable_userns or self.unix_socket_filter:
             nested = "they cannot make namespaces of their own"
         else:
             nested = (
-                "they are not kept from making namespaces of their own (needs bubblewrap "
-                "0.8.0 or later, not setuid, not run as root)"
+                "they are not kept from making namespaces of their own (needs the seccomp "
+                "filter, on x86_64 or aarch64, or bubblewrap 0.8.0 or later, not setuid, "
+                "not run as root)"
             )
         return (
             "bubblewrap: the agents and the gate's builds see only their own folder "
