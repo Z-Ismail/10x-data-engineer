@@ -88,7 +88,15 @@ def mounted(arguments: list[str]) -> list[tuple[str, ...]]:
         if flag in ("--bind", "--ro-bind"):
             found.append((flag, items[index + 1], items[index + 2]))
             index += 3
-        elif flag in ("--tmpfs", "--dev", "--proc", "--chdir", "--size", "--remount-ro"):
+        elif flag in (
+            "--tmpfs",
+            "--dev",
+            "--proc",
+            "--chdir",
+            "--size",
+            "--remount-ro",
+            "--cap-drop",
+        ):
             found.append((flag, items[index + 1]))
             index += 2
         else:
@@ -160,6 +168,7 @@ class BubblewrapCommandTest(unittest.TestCase):
                 ("--remount-ro", str(self.out)),
                 ("--unshare-pid",),
                 ("--die-with-parent",),
+                ("--cap-drop", "ALL"),
                 ("--chdir", str(self.project)),
             ],
         )
@@ -183,12 +192,12 @@ class BubblewrapCommandTest(unittest.TestCase):
         arguments = self.sandbox.command(["true"], self.mounts(hidden=(self.repo, answers)))
         found = mounted(arguments)
         self.assertEqual(
-            found[-5:-3], [("--remount-ro", str(self.repo)), ("--remount-ro", str(answers))]
+            found[-6:-4], [("--remount-ro", str(self.repo)), ("--remount-ro", str(answers))]
         )
         # Emptied with the hidden folders, and again after the folder put back.
         cover = len(found) - 1 - found[::-1].index(("--tmpfs", str(answers)))
         self.assertGreater(cover, found.index(("--ro-bind", *[str(self.raw)] * 2)))
-        self.assertTrue(all(flag == "--remount-ro" for flag, *_ in found[cover + 1 : -4]))
+        self.assertTrue(all(flag == "--remount-ro" for flag, *_ in found[cover + 1 : -5]))
 
     def test_a_hidden_path_outside_every_hidden_folder_is_still_hidden(self):
         elsewhere = self.root / "elsewhere"
@@ -212,7 +221,7 @@ class BubblewrapCommandTest(unittest.TestCase):
         arguments = sandbox.command(["true"], self.mounts(hidden=(self.repo, self.out, secret)))
         found = mounted(arguments)
         cover = found.index(("--ro-bind", os.devnull, str(secret)))
-        self.assertTrue(all(flag == "--remount-ro" for flag, *_ in found[cover + 1 : -3]))
+        self.assertTrue(all(flag == "--remount-ro" for flag, *_ in found[cover + 1 : -4]))
         self.assertGreater(cover, found.index(("--bind", *[str(self.project)] * 2)))
 
     def test_offline_the_command_has_its_own_network_and_no_system_sockets(self):

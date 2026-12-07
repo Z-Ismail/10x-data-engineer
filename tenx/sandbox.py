@@ -70,6 +70,11 @@ MEMORY_FOLDER_FLOOR = 256 * 1024**2
 # later, with --unshare-user) keeps everything in the sandbox from making
 # one.
 NO_NESTED_NAMESPACES = ["--unshare-user", "--disable-userns"]
+# Run as root, bubblewrap leaves the command every capability it had, and
+# with them the command could unmount what hides a file or remount the
+# computer's root read-write. Dropping all of them changes nothing for an
+# ordinary user, whose sandbox has none.
+NO_CAPABILITIES = ["--cap-drop", "ALL"]
 # A socket bound to an abstract name has no file to cover: it belongs to the
 # network, which agents share with the computer. Landlock (Linux 6.12 and
 # later, its ABI 6) can keep a process and its children from connecting to
@@ -381,6 +386,9 @@ class Bubblewrap:
     # would lose access to other users' files in a namespace of its own;
     # default_sandbox sets it otherwise.
     disable_userns: bool = False
+    # Leave commands no capabilities (NO_CAPABILITIES). Always on in use;
+    # off only to show in tests what a root command could do without it.
+    drop_capabilities: bool = True
     name: str = "bubblewrap"
     isolated: bool = True
 
@@ -480,7 +488,10 @@ class Bubblewrap:
             arguments += ["--remount-ro", str(path)]
         if not mounts.network:
             arguments.append("--unshare-net")
-        arguments += ["--unshare-pid", "--die-with-parent", "--chdir", str(workspace), "--"]
+        arguments += ["--unshare-pid", "--die-with-parent"]
+        if self.drop_capabilities:
+            arguments += NO_CAPABILITIES
+        arguments += ["--chdir", str(workspace), "--"]
         return arguments + list(command)
 
     def memory_folders(self) -> tuple[Path, ...]:

@@ -87,6 +87,7 @@ class SocketMasksTest(unittest.TestCase):
                 "--bind", str(self.work), str(self.work),
                 "--unshare-pid",
                 "--die-with-parent",
+                "--cap-drop", "ALL",
                 "--chdir", str(self.work),
             ],
         )  # fmt: skip
