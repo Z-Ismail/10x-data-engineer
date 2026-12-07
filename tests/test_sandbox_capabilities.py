@@ -1,5 +1,6 @@
 """Leaving sandboxed commands no capabilities, which matters when run as root."""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +8,15 @@ from unittest import mock
 
 from test_sandbox_userns import USERNS_HELP, fake_bwrap
 
-from tenx.sandbox import Bubblewrap, Mounts, default_sandbox
+from tenx.sandbox import (
+    CAPABILITY_CHECK,
+    CAPABILITY_HINT,
+    Bubblewrap,
+    Mounts,
+    SandboxError,
+    check,
+    default_sandbox,
+)
 
 
 def options(arguments: list[str]) -> list[str]:
@@ -48,6 +57,87 @@ class CommandTest(unittest.TestCase):
                 mock.patch("tenx.sandbox.os.geteuid", return_value=0 if root else 1000),
             ):
                 self.assertTrue(default_sandbox(platform="linux").drop_capabilities)
+
+
+STATUS = "Name:\tsh\nCapInh:\t0000000000000000\nCapPrm:\t{prm}\nCapEff:\t{eff}\nCapBnd:\t{prm}\n"
+
+
+class CapabilityCheckTest(unittest.TestCase):
+    """The start-up check's script, on status text written by hand."""
+
+    def run_check(self, status: str) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "status"
+            path.write_text(status, encoding="utf-8")
+            script = CAPABILITY_CHECK.replace("/proc/self/status", str(path))
+            self.assertNotEqual(script, CAPABILITY_CHECK)
+            done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout.strip()
+
+    def test_no_capabilities_passes(self):
+        zero = "0" * 16
+        self.assertEqual(self.run_check(STATUS.format(prm=zero, eff=zero)), (0, ""))
+
+    def test_any_capability_left_fails_and_says_which(self):
+        for eff in ("000001fffeffffff", "0000000000200000", "8000000000000000"):
+            with self.subTest(eff):
+                self.assertEqual(
+                    self.run_check(STATUS.format(prm=eff, eff=eff)),
+                    (1, f"commands in it keep capabilities (CapEff {eff})"),
+                )
+
+    def test_a_status_without_the_line_or_its_value_fails(self):
+        self.assertEqual(
+            self.run_check("Name:\tsh\nCapPrm:\t0\n"),
+            (1, "commands in it keep capabilities (no CapEff line)"),
+        )
+        self.assertEqual(
+            self.run_check("CapEff:\n"), (1, "commands in it keep capabilities (CapEff )")
+        )
+
+    def test_this_process_as_it_is(self):
+        # Worked out apart from the script: outside a sandbox root has
+        # capabilities and an ordinary user none.
+        with open("/proc/self/status", encoding="utf-8") as status:
+            eff = next(line.split()[1] for line in status if line.startswith("CapEff:"))
+        done = subprocess.run(
+            ["sh", "-c", CAPABILITY_CHECK], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(done.returncode, 0 if int(eff, 16) == 0 else 1)
+
+
+class StartUpCheckTest(unittest.TestCase):
+    def setUp(self):
+        self.sandbox = Bubblewrap(
+            "bwrap", home=Path(tempfile.gettempdir()), unix_socket_filter=b"\x06" + b"\0" * 7
+        )
+
+    def test_every_probe_runs_the_check(self):
+        with mock.patch(
+            "tenx.sandbox.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, ""),
+        ) as run:
+            check(self.sandbox)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(commands), 2)
+        for command in commands:
+            self.assertIn("--cap-drop", command)
+            self.assertEqual(command[-3:], ["sh", "-c", CAPABILITY_CHECK])
+
+    def test_capabilities_left_refuse_the_sandbox_with_the_reason(self):
+        left = "commands in it keep capabilities (CapEff 000001fffeffffff)"
+        with (
+            mock.patch(
+                "tenx.sandbox.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 1, f"{left}\n"),
+            ),
+            self.assertRaises(SandboxError) as refused,
+        ):
+            check(self.sandbox)
+        self.assertEqual(
+            str(refused.exception),
+            f"bubblewrap is installed but cannot set up a sandbox here ({left}). {CAPABILITY_HINT}",
+        )
 
 
 if __name__ == "__main__":

@@ -591,14 +591,15 @@ class Bubblewrap:
 
 
 def check(sandbox: Bubblewrap) -> None:
-    """Start an empty command in the sandbox, so a broken one fails before any agent runs.
+    """Start a command in the sandbox, so a broken one fails before any agent runs.
 
     The command is cut off from the network, as the gate's builds are, so a
     sandbox that cannot do that fails here too; where there is a filter for
     Unix sockets, it starts through the launcher with it, as those builds
     do. Where agents are kept from abstract sockets or Unix sockets, a
     second command keeps the network, as agents do, and starts through the
-    launcher, so a launcher that cannot run fails here.
+    launcher, so a launcher that cannot run fails here. Each command fails
+    if it was left any capability.
     """
     _probe(
         sandbox,
@@ -614,11 +615,34 @@ LAUNCHER_HINT = (
     "The agents could not be kept from sockets with Landlock's scope or "
     "the seccomp filter, which this computer should allow"
 )
+# The start-up check's command, in plain sh: fails unless the sandbox has
+# left it no capabilities. Run as root, bubblewrap carries on without saying
+# so when it is not allowed to drop them, as in a container whose own filter
+# refuses capset.
+LEFT_CAPABILITIES = "commands in it keep capabilities"
+CAPABILITY_CHECK = f"""\
+while read -r name value; do
+  if [ "$name" = CapEff: ]; then
+    case "$value" in
+      ""|*[!0]*) echo "{LEFT_CAPABILITIES} (CapEff $value)"; exit 1 ;;
+    esac
+    exit 0
+  fi
+done < /proc/self/status
+echo "{LEFT_CAPABILITIES} (no CapEff line)"
+exit 1
+"""
+CAPABILITY_HINT = (
+    "bubblewrap could not drop them, as happens when run as root in a container "
+    "that refuses it; run as an ordinary user"
+)
 
 
 def _probe(sandbox: Bubblewrap, network: bool, hint: str = LAUNCHER_HINT) -> None:
     with tempfile.TemporaryDirectory() as folder:
-        probe = sandbox.command(["true"], Mounts(workspace=Path(folder), network=network))
+        probe = sandbox.command(
+            ["sh", "-c", CAPABILITY_CHECK], Mounts(workspace=Path(folder), network=network)
+        )
         try:
             finished = subprocess.run(
                 probe,
@@ -636,6 +660,8 @@ def _probe(sandbox: Bubblewrap, network: bool, hint: str = LAUNCHER_HINT) -> Non
         reason = detail[-1] if detail else f"exit {finished.returncode}"
         if finished.returncode == SCOPE_FAILED and reason.startswith("cannot keep the agent"):
             hint = LAUNCHER_HINT
+        elif reason.startswith(LEFT_CAPABILITIES):
+            hint = CAPABILITY_HINT
         raise SandboxError(
             f"bubblewrap is installed but cannot set up a sandbox here ({reason}). {hint}"
         )

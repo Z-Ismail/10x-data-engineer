@@ -18,7 +18,14 @@ from pathlib import Path
 
 from test_gate_sandbox import needs_sandbox
 
-from tenx.sandbox import Mounts, default_sandbox, python_folders
+from tenx.sandbox import (
+    CAPABILITY_HINT,
+    Mounts,
+    SandboxError,
+    check,
+    default_sandbox,
+    python_folders,
+)
 
 ROOT = os.geteuid() == 0
 REQUIRE_ROOT = "TENX_REQUIRE_ROOT"
@@ -125,6 +132,13 @@ class RootSandboxTest(unittest.TestCase):
                 self.assertEqual(found["unmount"], SECRET)
                 self.assertEqual(found["remount"], "written")
         self.assertEqual((self.shown / "written.txt").read_text(encoding="utf-8"), "escaped")
+
+    def test_the_start_up_check_refuses_a_sandbox_that_leaves_capabilities(self):
+        sandbox = default_sandbox()  # its own check passed
+        with self.assertRaises(SandboxError) as refused:
+            check(replace(sandbox, drop_capabilities=False))
+        self.assertIn("(commands in it keep capabilities (CapEff ", str(refused.exception))
+        self.assertTrue(str(refused.exception).endswith(CAPABILITY_HINT))
 
 
 if __name__ == "__main__":
