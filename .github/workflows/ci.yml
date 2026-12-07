@@ -41,6 +41,15 @@ jobs:
         env:
           TENX_REQUIRE_SANDBOX: "1"
         run: make test-parallel
+      - name: Run the root sandbox tests as root
+        # The tests above run as an ordinary user, whose sandbox never has
+        # capabilities; these show what a sandbox run as root keeps.
+        env:
+          TENX_REQUIRE_SANDBOX: "1"
+          TENX_REQUIRE_ROOT: "1"
+        run: >-
+          sudo --preserve-env=TENX_REQUIRE_SANDBOX,TENX_REQUIRE_ROOT
+          "$(which python)" -m unittest discover -s tests -p test_sandbox_root.py -v
       - name: Generate demo data
         run: make demo-data
       - name: Profile demo data
