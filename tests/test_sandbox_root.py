@@ -74,17 +74,13 @@ with open(report, "w") as out:
 
 
 @needs_sandbox
+@unittest.skipUnless(
+    ROOT or os.environ.get(REQUIRE_ROOT), "the sandbox has capabilities only when run as root"
+)
 class RootSandboxTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not ROOT:
-            if os.environ.get(REQUIRE_ROOT):
-                raise AssertionError(
-                    f"{REQUIRE_ROOT} is set, but the tests run as uid {os.geteuid()}"
-                )
-            raise unittest.SkipTest("the sandbox has capabilities only when run as root")
-
     def setUp(self):
+        if not ROOT:
+            self.fail(f"{REQUIRE_ROOT} is set, but the tests run as uid {os.geteuid()}")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
