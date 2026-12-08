@@ -11,14 +11,22 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
+
+from test_build_memory_watch import forker
+from test_build_task_watch import starter
+from test_gate_timeout import gone, running
 
 from tenx import engineer
 from tenx.engineer import AgentLimits, run_agent
 from tenx.gate import MEMORY_LIMITER, SANDBOX_OWN_TASKS, TASK_LIMITER, build_memory, build_tasks
 from tenx.sandbox import Unisolated
+
+MIB = 2**20
 
 GIB = 2**30
 PYTHON = os.path.normpath(os.path.abspath(sys.executable))
@@ -91,6 +99,94 @@ class LimitsTest(unittest.TestCase):
         with mock.patch.object(engineer, "build_memory", return_value=6 * GIB):
             agent, _ = self.run_stand_in(Unisolated())
         self.assertEqual(agent.report["data"], [6 * GIB, 6 * GIB])
+
+
+def reporting(code: str) -> str:
+    """``code``, then a report as Claude Code prints one, if it gets that far."""
+    # The stand-ins' own "done" goes to stderr, so the report stays valid JSON.
+    code = code.replace('print("done")', 'print("done", file=__import__("sys").stderr)')
+    return code + '\nprint(\'{"subtype": "success", "num_turns": 1}\')\n'
+
+
+class WatchTest(unittest.TestCase):
+    """A running agent is stopped once its whole tree is over a limit."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.token = f"tenx-test-{uuid.uuid4().hex}"
+        self.addCleanup(self.kill_leftovers)
+
+    def kill_leftovers(self):
+        for pid in running(self.token):
+            try:
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+
+    def agent(self, code: str, limits: AgentLimits, timeout: float = 60):
+        started = time.monotonic()
+        agent = run_agent(
+            self.root,
+            [sys.executable, "-c", reporting(code)],
+            self.root / "agent.json",
+            timeout,
+            Unisolated(),
+            limits=limits,
+        )
+        return agent, time.monotonic() - started
+
+    def assert_no_report_left(self):
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), [])
+
+    def test_processes_holding_too_much_memory_together_are_stopped(self):
+        # Four children of 80 MiB, each under the 200 MiB limit on a process.
+        code = forker(self.token, children=4, child=80, wait=60)
+        agent, took = self.agent(code, AgentLimits(200 * MIB, 1000))
+        self.assertEqual(agent.stopped, "its processes held more than 200 MiB of memory together")
+        self.assertIsNone(agent.report)
+        self.assertEqual(agent.missing, "stopped")
+        self.assertLess(took, 30)
+        self.assertTrue(gone(self.token))
+        self.assert_no_report_left()
+
+    def test_too_many_processes_and_threads_are_stopped(self):
+        code = starter(self.token, processes=10, threads=40)
+        agent, took = self.agent(code, AgentLimits(4 * 2**30, 40))
+        self.assertEqual(agent.stopped, "it ran more than 40 processes and threads at once")
+        self.assertEqual(agent.describe(), f"stopped: {agent.stopped}")
+        self.assertLess(took, 30)
+        self.assertTrue(gone(self.token))
+        self.assert_no_report_left()
+
+    def test_an_agent_within_its_limits_reports_as_before(self):
+        code = forker(self.token, children=2, child=20, wait=1.5)
+        agent, _ = self.agent(code, AgentLimits(200 * MIB, 40))
+        self.assertEqual(agent.stopped, "")
+        self.assertEqual(agent.report, {"subtype": "success", "num_turns": 1})
+        self.assertEqual(agent.describe(), "success after 1 turns (exit 0)")
+        self.assertTrue((self.root / "agent.json").is_file())
+
+    def test_an_agent_past_its_time_is_still_timed_out(self):
+        agent, took = self.agent(
+            f"import time; time.sleep(60)  # {self.token}", AgentLimits(GIB, 40), 1.2
+        )
+        self.assertEqual((agent.timed_out_after, agent.stopped), (1.2, ""))
+        self.assertLess(took, 1.2 + engineer.STOP_GRACE_SECONDS)
+        self.assertTrue(gone(self.token))
+
+    def test_the_tree_is_looked_at_while_the_agent_runs(self):
+        looks = []
+
+        def look(root, memory, tasks, folders):
+            looks.append((memory, tasks, folders))
+
+        with mock.patch.object(engineer, "over_limits", side_effect=look):
+            agent, _ = self.agent("import time; time.sleep(1.6)", AgentLimits(GIB, 77))
+        self.assertEqual(agent.report["subtype"], "success")
+        self.assertGreaterEqual(len(looks), 2)
+        self.assertEqual(set(looks), {(GIB, 77, ())})
 
 
 if __name__ == "__main__":

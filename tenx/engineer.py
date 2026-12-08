@@ -63,6 +63,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -80,6 +81,7 @@ from tenx.gate import (
     build_tasks,
     limited,
     load_declaration,
+    over_limits,
     passed,
     render,
     run_gate,
@@ -94,6 +96,7 @@ from tenx.profile import ProfileError, profile_folder
 from tenx.reviewer import SCHEMA as REVIEW_SCHEMA
 from tenx.sample import sample
 from tenx.sandbox import (
+    Bubblewrap,
     Mounts,
     Sandbox,
     SandboxError,
@@ -111,6 +114,8 @@ from tenx.scouts import render as render_table_notes
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 TIMEOUT_MINUTES = 30
 STOP_GRACE_SECONDS = 30
+# How often the runner looks at an agent's memory, processes and files.
+LIMIT_CHECK_SECONDS = 0.5
 
 PROJECT_DIR = "project"
 PLUGIN_COPY_DIR = "plugin"
@@ -446,19 +451,26 @@ def _run(
             raise EngineerError(
                 f"{command[0]} was not found; install Claude Code and sign in first"
             ) from error
+        folders = sandbox.memory_folders() if isinstance(sandbox, Bubblewrap) else ()
         try:
-            process.wait(timeout=timeout)
+            stopped = _watch(process, timeout, limits, folders)
         except subprocess.TimeoutExpired:
             _stop_group(process, STOP_GRACE_SECONDS)
             partial.unlink(missing_ok=True)
             errors.unlink(missing_ok=True)
             return AgentRun(process.returncode, None, timed_out_after=timeout)
         finally:
-            # Commands the agent left running when it ended are stopped too.
+            # Commands the agent left running when it ended are stopped too,
+            # and an agent over a limit at once, with all it started.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+    if stopped is not None:
+        process.wait()
+        partial.unlink(missing_ok=True)
+        errors.unlink(missing_ok=True)
+        return AgentRun(process.returncode, None, stopped=stopped)
     stdout = partial.read_text(encoding="utf-8")
     stderr = errors.read_text(encoding="utf-8")
     errors.unlink(missing_ok=True)
@@ -471,6 +483,30 @@ def _run(
         report = None
     lines = stderr.strip().splitlines()
     return AgentRun(process.returncode, report, message=lines[-1] if lines else "")
+
+
+def _watch(
+    process: subprocess.Popen, timeout: float, limits: AgentLimits, folders: tuple[Path, ...]
+) -> str | None:
+    """Wait for the agent to end, looking at its whole tree every ``LIMIT_CHECK_SECONDS``.
+
+    None once it has ended; the limit it went over, said as a reason, if
+    its processes hold more than the memory limit together, run more than
+    the task limit, or make too many files in the sandbox's in-memory
+    ``folders``. Raises ``subprocess.TimeoutExpired`` at ``timeout``.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            process.wait(timeout=max(0.0, min(left, LIMIT_CHECK_SECONDS)))
+            return None
+        except subprocess.TimeoutExpired:
+            if left <= LIMIT_CHECK_SECONDS:
+                raise
+        over = over_limits(process.pid, limits.memory, limits.tasks, folders)
+        if over is not None:
+            return over
 
 
 @dataclass(frozen=True)
