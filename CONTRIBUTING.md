@@ -27,7 +27,8 @@ and the counting process have no network and an empty `/run`, start
 through the same launcher with the Unix socket filter on x86_64 and
 aarch64, and dbt loads no `.env` file in the gate's builds. Each gate build
 and the counting process can use at most half the computer's memory (at
-least 4 GiB; a gate build's processes in all, too), and DuckDB may write
+least 4 GiB; a gate build's processes in all, too, and so can a stand-in
+agent's), and DuckDB may write
 at most as much to disk (less when the disk is short), so a test project
 or contract should not need more. A gate
 build may write at most half the work folder's free disk, and is stopped
