@@ -400,6 +400,29 @@ counting script, in the real sandbox, cannot reach a socket in the raw data
 folder, and can without the filter; the build's process shows the filter
 in force.
 
+Every agent, and everything it starts, is held to the same limits on
+memory and processes as a gate build. Each process may use at most half
+the computer's memory as private memory, and never less than 4 GiB
+(`RLIMIT_DATA`, set before the sandbox starts, so everything in it
+inherits it). In the sandbox, where bubblewrap gives an ordinary user a
+user namespace of its own, the agent's command starts through the same
+small launcher as a build's, which lowers `RLIMIT_NPROC` to 1,024
+processes and threads (eight per processor on larger computers), counted
+only for the agent's own; a process past that is refused inside the
+agent. Every half second the runner also looks at the agent's whole
+process tree and stops it, as at its time limit, when its processes hold
+more than the memory limit together, run more than the process limit, or
+make more than 100,000 files in the sandbox's folders in memory; the run
+says why (for example `stopped: its processes held more than 4 GiB of
+memory together`) and the agent's usage row says `stopped`. Claude Code
+sizes its own reservation of memory to the limit: it answered under
+limits down to 1 GiB. The tests run stand-in agents that take too much
+memory in several processes (one of them leaving its session), start too
+many processes or threads, and make too many files in `/tmp`, unisolated
+and in the real sandbox, and check that each is stopped with the reason
+and leaves nothing running, and that an ordinary user's agent is refused
+a process past the limit inside the sandbox.
+
 What the sandbox does not cover yet:
 
 - The agents keep network access, which Claude Code needs, so an agent
@@ -438,10 +461,12 @@ What the sandbox does not cover yet:
   and aarch64, run as root or with bubblewrap before 0.8.0 or setuid, a
   process in the sandbox (an agent's command or a model in a build) can
   make a user namespace of its own and mount an unsized in-memory folder
-  there, which no limit counts. An agent's own
-  folders are counted by nothing: the agents have no memory limit yet. The
-  contract's counting process has the same memory limit, and its spill and
-  file-size limits cannot be raised.
+  there, which no limit counts. An agent's memory, its number of
+  processes and threads when run as root or with `--unisolated`, and its
+  files in the sandbox's folders in memory are checked only every half
+  second, as a gate build's are, and an agent may write to its own folder
+  without a disk limit. The contract's counting process has the same
+  memory limit, and its spill and file-size limits cannot be raised.
 - An agent can read and change its own sign-in file, as Claude Code itself
   must, and with network access could send the token out.
 

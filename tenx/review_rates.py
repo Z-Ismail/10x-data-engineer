@@ -324,8 +324,7 @@ def review_project(
         kit.sandbox,
         kit.mounts(work.resolve()),
     )
-    missing = "timed out" if agent.timed_out_after is not None else "no report"
-    usage = role_usage(kit.role.name, agent.report, missing)
+    usage = role_usage(kit.role.name, agent.report, agent.missing)
     record["cost_usd"] = usage.cost_usd if usage.cost_known else None
     prefix = f"{packets.PROJECT_DIR}/"
     files = {
