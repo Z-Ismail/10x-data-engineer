@@ -338,8 +338,7 @@ def call_agent(
         toolkit.sandbox,
         toolkit.mounts(attempt.work.resolve(), raw),
     )
-    missing = "timed out" if agent.timed_out_after is not None else "no report"
-    usage = role_usage(role.name, agent.report, missing)
+    usage = role_usage(role.name, agent.report, agent.missing)
     settlement = toolkit.budget.settle(reservation, usage.cost_usd, usage.cost_known)
     costs.append(_record(toolkit, state, step, attempt.number, usage, settlement))
     if agent.report is not None:

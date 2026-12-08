@@ -23,6 +23,16 @@ Notable changes to this project.
 
 ### Security
 
+- An agent had only its 30-minute time limit, so a command it ran could
+  start processes or take memory without end and starve the computer
+  until then. Every agent, and everything it starts, now has a gate
+  build's limits: each process at most half the computer's memory (at
+  least 4 GiB), and in the sandbox, for an ordinary user, at most 1,024
+  processes and threads (eight per processor on larger computers). Every
+  half second the runner also stops an agent whose processes hold more
+  than that memory together, run more than that many processes and
+  threads, or make more than 100,000 files in the sandbox's folders in
+  memory; the run says why and the agent's usage row says `stopped`.
 - Run as root, bubblewrap left every sandboxed command the capabilities
   root has, so an agent's command or a model in a gate build could unmount
   the cover over a hidden file and read it (the gate's declaration, for

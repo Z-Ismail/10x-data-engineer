@@ -122,10 +122,21 @@ class AgentRun:
     report: dict | None
     timed_out_after: float | None = None
     message: str = ""
+    # Why the runner stopped the session at one of its limits, if it did.
+    stopped: str = ""
+
+    @property
+    def missing(self) -> str:
+        """The outcome to record when the session left no report."""
+        if self.timed_out_after is not None:
+            return "timed out"
+        return "stopped" if self.stopped else "no report"
 
     def describe(self) -> str:
         if self.timed_out_after is not None:
             return f"stopped: did not finish within {_duration(self.timed_out_after)}"
+        if self.stopped:
+            return f"stopped: {self.stopped}"
         if self.report is None:
             reason = f": {self.message}" if self.message else ""
             return f"exited {self.exit_code} without a report{reason}"

@@ -1513,27 +1513,9 @@ def _build(
                 except subprocess.TimeoutExpired:
                     if not watch:
                         continue
-                    held, running, pids = tree_look(process.pid)
-                    if memory is not None and held > memory:
-                        stop = (
-                            f"the gate stopped the build: its processes held more than "
-                            f"{size_text(memory)} of memory together"
-                        )
-                        break
-                    if tasks is not None and running > tasks:
-                        stop = (
-                            f"the gate stopped the build: it ran more than {tasks:,} "
-                            "processes and threads at once"
-                        )
-                        break
-                    if (
-                        memory_folders
-                        and folder_files(pids, memory_folders) > MEMORY_FOLDER_ENTRIES
-                    ):
-                        stop = (
-                            f"the gate stopped the build: it made more than "
-                            f"{MEMORY_FOLDER_ENTRIES:,} files in its temporary folders in memory"
-                        )
+                    over = over_limits(process.pid, memory, tasks, memory_folders)
+                    if over is not None:
+                        stop = f"the gate stopped the build: {over}"
                         break
                     if not watch_disk:
                         continue
@@ -1563,6 +1545,31 @@ def _build(
     if code is None:
         output += f"\n{stop}\n"
     return code, output
+
+
+def over_limits(
+    root: int,
+    memory: int | None,
+    tasks: int | None,
+    memory_folders: tuple[Path, ...] = (),
+) -> str | None:
+    """Which limit ``root``'s whole tree is over now, said as a reason; None if none.
+
+    The memory its processes hold together (``memory`` bytes), the
+    processes and threads it runs at once (``tasks``), and the files it
+    has made in a sandbox's in-memory folders (``memory_folders``, as the
+    sandbox sees them). A limit given as None is not looked at.
+    """
+    held, running, pids = tree_look(root)
+    if memory is not None and held > memory:
+        return f"its processes held more than {size_text(memory)} of memory together"
+    if tasks is not None and running > tasks:
+        return f"it ran more than {tasks:,} processes and threads at once"
+    if memory_folders and folder_files(pids, memory_folders) > MEMORY_FOLDER_ENTRIES:
+        return (
+            f"it made more than {MEMORY_FOLDER_ENTRIES:,} files in its temporary folders in memory"
+        )
+    return None
 
 
 def written(folder: Path) -> int | None:
