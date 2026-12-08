@@ -72,7 +72,19 @@ from tenx.contract import SCHEMA as CONTRACT_SCHEMA
 from tenx.cross_source import NOTES_FILE, SCHEMA, NotesError, notes_from_report
 from tenx.cross_source import render as render_notes
 from tenx.diagnostics import SCHEMA as DIAGNOSIS_SCHEMA
-from tenx.gate import GateError, Result, load_declaration, passed, render, run_gate
+from tenx.gate import (
+    SANDBOX_OWN_TASKS,
+    GateError,
+    Result,
+    build_memory,
+    build_tasks,
+    limited,
+    load_declaration,
+    passed,
+    render,
+    run_gate,
+    task_limited,
+)
 from tenx.ledger import Ledger, role_usage
 from tenx.ledger import render as render_usage
 from tenx.overlap import overlap_folder, write_report
@@ -126,6 +138,23 @@ SIGN_IN_FILE = ".credentials.json"
 
 class EngineerError(Exception):
     """The run could not start or its inputs are unusable."""
+
+
+@dataclass(frozen=True)
+class AgentLimits:
+    """What one agent session and everything it starts may use.
+
+    ``memory`` bytes of private writable memory in each process, and of
+    memory held by all of them together; ``tasks`` processes and threads at
+    once. By default the same as one of the gate's builds.
+    """
+
+    memory: int
+    tasks: int
+
+    @classmethod
+    def default(cls) -> AgentLimits:
+        return cls(memory=build_memory(), tasks=build_tasks())
 
 
 ENGINEER = Role(
@@ -327,11 +356,14 @@ def run_agent(
     timeout: float,
     sandbox: Sandbox | None = None,
     mounts: Mounts | None = None,
+    limits: AgentLimits | None = None,
 ) -> AgentRun:
     """Run the agent in the project folder and keep what it reported.
 
     With a sandbox, the agent sees only what ``mounts`` allow; without one
-    it runs unisolated.
+    it runs unisolated. Either way it and everything it starts are held to
+    ``limits`` (``AgentLimits.default()`` if not given): each process to
+    the memory limit, and, in a sandbox, all of them to the task limit.
 
     The agent's output goes to files rather than pipes. A command the agent
     started can outlive it and keep a pipe open, which would leave the runner
@@ -341,8 +373,9 @@ def run_agent(
     """
     sandbox = sandbox or Unisolated()
     mounts = mounts or Mounts(workspace=project)
+    limits = limits or AgentLimits.default()
     if not getattr(sandbox, "isolated", True):
-        return _run(project, command, report_file, timeout, sandbox, mounts, {})
+        return _run(project, command, report_file, timeout, sandbox, mounts, {}, limits)
     # A sandboxed agent gets a config folder of its own, emptied when it
     # ends, so it never sees or changes the user's settings, hooks or other
     # sessions. Only the sign-in file is shown in it, read-write, so that a
@@ -356,7 +389,7 @@ def run_agent(
             files += ((sign_in, config / SIGN_IN_FILE),)
         private = replace(mounts, writable=(*mounts.writable, config), files=files)
         settings = {"CLAUDE_CONFIG_DIR": str(config)}
-        return _run(project, command, report_file, timeout, sandbox, private, settings)
+        return _run(project, command, report_file, timeout, sandbox, private, settings, limits)
     finally:
         shutil.rmtree(config, ignore_errors=True)
 
@@ -369,6 +402,7 @@ def _run(
     sandbox: Sandbox,
     mounts: Mounts,
     settings: dict[str, str],
+    limits: AgentLimits,
 ) -> AgentRun:
     report_file.parent.mkdir(parents=True, exist_ok=True)
     partial = report_file.with_name(report_file.name + ".partial")
@@ -379,10 +413,21 @@ def _run(
     if not isinstance(sandbox, Unisolated):
         environment.update(SANDBOXED_AGENT_ENVIRONMENT)
     environment.update(settings)
+    # Looked for here: once behind the limiter, a missing program is no
+    # longer an error the runner sees when it starts the command.
+    if shutil.which(command[0], path=environment.get("PATH")) is None:
+        raise EngineerError(f"{command[0]} was not found; install Claude Code and sign in first")
+    inner = command
+    if not isinstance(sandbox, Unisolated):
+        # Set inside the sandbox's own user namespace, the task limit counts
+        # only the agent's processes, as for the gate's builds.
+        inner = task_limited(command, limits.tasks - SANDBOX_OWN_TASKS)
     try:
-        started = sandbox.command(command, mounts)
+        started = sandbox.command(inner, mounts)
     except SandboxError as error:
         raise EngineerError(str(error)) from error
+    # Outside the sandbox, so every process in it inherits the memory limit.
+    started = limited(started, limits.memory)
     with partial.open("w", encoding="utf-8") as out, errors.open("w", encoding="utf-8") as err:
         try:
             process = subprocess.Popen(
