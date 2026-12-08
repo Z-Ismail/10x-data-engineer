@@ -28,9 +28,8 @@ from tenx.gate import MEMORY_LIMITER, SANDBOX_OWN_TASKS, TASK_LIMITER, build_mem
 from tenx.sandbox import Mounts, Unisolated, default_sandbox, python_folders
 
 MIB = 2**20
-ROOT = os.geteuid() == 0
-
 GIB = 2**30
+ROOT = os.geteuid() == 0
 PYTHON = os.path.normpath(os.path.abspath(sys.executable))
 # Reports the memory limit it runs under, as Claude Code reports its result.
 REPORTS_LIMITS = (
