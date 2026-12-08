@@ -19,14 +19,16 @@ from unittest import mock
 
 from test_build_memory_watch import forker
 from test_build_task_watch import starter
+from test_gate_memory import needs_sandbox
 from test_gate_timeout import gone, running
 
-from tenx import engineer
+from tenx import engineer, gate
 from tenx.engineer import AgentLimits, run_agent
 from tenx.gate import MEMORY_LIMITER, SANDBOX_OWN_TASKS, TASK_LIMITER, build_memory, build_tasks
-from tenx.sandbox import Unisolated
+from tenx.sandbox import Mounts, Unisolated, default_sandbox, python_folders
 
 MIB = 2**20
+ROOT = os.geteuid() == 0
 
 GIB = 2**30
 PYTHON = os.path.normpath(os.path.abspath(sys.executable))
@@ -187,6 +189,107 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(agent.report["subtype"], "success")
         self.assertGreaterEqual(len(looks), 2)
         self.assertEqual(set(looks), {(GIB, 77, ())})
+
+
+@needs_sandbox
+class SandboxedLimitsTest(WatchTest):
+    """In the real sandbox the same limits hold, the task limit inside the namespace."""
+
+    def agent(self, code: str, limits: AgentLimits, timeout: float = 60):
+        started = time.monotonic()
+        with mock.patch.object(engineer, "claude_sign_in", return_value=None):
+            agent = run_agent(
+                self.root,
+                [sys.executable, "-c", reporting(code)],
+                self.root / "agent.json",
+                timeout,
+                default_sandbox(),
+                Mounts(workspace=self.root, read_only=python_folders()),
+                limits,
+            )
+        return agent, time.monotonic() - started
+
+    def test_the_tree_is_looked_at_while_the_agent_runs(self):
+        looks = []
+
+        def look(root, memory, tasks, folders):
+            looks.append((memory, tasks, folders))
+
+        with mock.patch.object(engineer, "over_limits", side_effect=look):
+            agent, _ = self.agent("import time; time.sleep(1.6)", AgentLimits(GIB, 77))
+        self.assertEqual(agent.report["subtype"], "success")
+        self.assertGreaterEqual(len(looks), 2)
+        # The sandbox's in-memory folders are counted too.
+        self.assertEqual({look[:2] for look in looks}, {(GIB, 77)})
+        self.assertIn(Path("/tmp"), looks[0][2])
+        self.assertIn(Path("/dev/shm"), looks[0][2])
+
+    def test_the_agent_runs_under_both_limits_unless_root(self):
+        code = (
+            "import json, resource; "
+            "print(json.dumps({'subtype': 'success', 'limits': "
+            "[resource.getrlimit(resource.RLIMIT_DATA), "
+            "resource.getrlimit(resource.RLIMIT_NPROC)]}))"
+        )
+        agent = run_agent(
+            self.root,
+            [sys.executable, "-c", code],
+            self.root / "agent.json",
+            60,
+            default_sandbox(),
+            Mounts(workspace=self.root, read_only=python_folders()),
+            AgentLimits(3 * GIB, 200),
+        )
+        data, tasks = agent.report["limits"]
+        self.assertEqual(data, [3 * GIB, 3 * GIB])
+        inside = 200 - SANDBOX_OWN_TASKS
+        # The kernel does not apply the task limit to root, which gets no namespace.
+        self.assertEqual(tasks == [inside, inside], not ROOT)
+
+    def test_too_many_processes_and_threads_are_stopped(self):
+        code = starter(self.token, processes=10, threads=40)
+        agent, took = self.agent(code, AgentLimits(4 * GIB, 40))
+        self.assertLess(took, 30)
+        if ROOT:
+            self.assertEqual(agent.stopped, "it ran more than 40 processes and threads at once")
+        else:
+            # The limit inside the namespace refuses a thread before the look.
+            self.assertEqual((agent.stopped, agent.report, agent.exit_code), ("", None, 3))
+        self.assertTrue(gone(self.token))
+
+    def test_a_fork_past_the_limit_fails_inside_the_agent_unless_root(self):
+        code = starter(self.token, processes=60, leave=True)
+        agent, took = self.agent(code, AgentLimits(4 * GIB, 40))
+        self.assertLess(took, 30)
+        if ROOT:
+            self.assertEqual(agent.stopped, "it ran more than 40 processes and threads at once")
+        else:
+            # Refused inside, where the agent is told; it ends without a report.
+            self.assertEqual((agent.stopped, agent.report, agent.exit_code), ("", None, 3))
+        self.assertTrue(gone(self.token))
+
+    def test_too_many_files_in_memory_folders_are_stopped(self):
+        code = (
+            "import pathlib, time  # " + self.token + "\n"
+            "for n in range(80):\n"
+            "    pathlib.Path(f'/tmp/f{n}').touch()\n"
+            "time.sleep(60)\n"
+        )
+        with mock.patch.object(gate, "MEMORY_FOLDER_ENTRIES", 50):
+            agent, took = self.agent(code, AgentLimits(4 * GIB, 1000))
+        self.assertEqual(
+            agent.stopped, "it made more than 50 files in its temporary folders in memory"
+        )
+        self.assertLess(took, 30)
+        self.assertTrue(gone(self.token))
+        self.assert_no_report_left()
+
+    def test_an_orphan_that_left_the_session_still_counts(self):
+        code = forker(self.token, children=1, child=90, orphans=2, wait=60)
+        agent, took = self.agent(code, AgentLimits(200 * MIB, 1000))
+        self.assertEqual(agent.stopped, "its processes held more than 200 MiB of memory together")
+        self.assertLess(took, 30)
+        self.assertTrue(gone(self.token))
 
 
 if __name__ == "__main__":
