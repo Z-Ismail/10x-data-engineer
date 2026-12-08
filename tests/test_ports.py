@@ -104,6 +104,22 @@ class SharedTypesTest(unittest.TestCase):
             "success after 7 turns (exit 0)",
         )
 
+    def test_an_agent_stopped_at_a_limit_says_which(self):
+        stopped = AgentRun(-9, None, stopped="it ran more than 1,024 processes and threads at once")
+        self.assertEqual(
+            stopped.describe(), "stopped: it ran more than 1,024 processes and threads at once"
+        )
+
+    def test_what_is_recorded_for_an_agent_without_a_report(self):
+        self.assertEqual(AgentRun(None, None, timed_out_after=60).missing, "timed out")
+        self.assertEqual(AgentRun(-9, None, stopped="its processes held more").missing, "stopped")
+        self.assertEqual(AgentRun(1, None, message="boom").missing, "no report")
+
+    def test_the_usage_row_of_a_stopped_agent_says_stopped(self):
+        agent = AgentRun(-9, None, stopped="its processes held more than 4 GiB of memory together")
+        row = engineer._role_usage(engineer.ENGINEER, agent)
+        self.assertEqual((row.role, row.outcome, row.cost_usd), ("engineer", "stopped", None))
+
     def test_build_result_ok_only_on_exit_zero(self):
         self.assertTrue(BuildResult(0, None, "").ok)
         self.assertFalse(BuildResult(1, {}, "error").ok)

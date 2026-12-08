@@ -535,8 +535,7 @@ def scout_role(table: str) -> Role:
 
 
 def _role_usage(role: Role, agent: AgentRun):
-    missing = "timed out" if agent.timed_out_after is not None else "no report"
-    return role_usage(role.name, agent.report, missing)
+    return role_usage(role.name, agent.report, agent.missing)
 
 
 def usage(run: Run) -> Ledger:
