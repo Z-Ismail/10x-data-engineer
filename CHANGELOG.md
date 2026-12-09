@@ -23,6 +23,14 @@ Notable changes to this project.
 
 ### Security
 
+- An agent could write to its own folders without limit and fill the
+  computer's disk before its time limit. Every agent now has a gate
+  build's disk limit, half the free space on its folder's disk when it
+  starts: no file it or anything it starts writes can grow past it, and
+  every half second the runner stops an agent whose folders (its own and,
+  in the sandbox, its private Claude Code folder) have grown past it since
+  it started, or hold more than 100,000 files; the run says why and the
+  agent's usage row says `stopped`.
 - An agent had only its 30-minute time limit, so a command it ran could
   start processes or take memory without end and starve the computer
   until then. Every agent, and everything it starts, now has a gate
