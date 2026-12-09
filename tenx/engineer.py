@@ -82,11 +82,13 @@ from tenx.gate import (
     build_tasks,
     limited,
     load_declaration,
+    over_disk,
     over_limits,
     passed,
     render,
     run_gate,
     task_limited,
+    written_in,
 )
 from tenx.ledger import Ledger, role_usage
 from tenx.ledger import render as render_usage
@@ -440,6 +442,12 @@ def _run(
         raise EngineerError(str(error)) from error
     # Outside the sandbox, so every process in it inherits the limits.
     started = limited(started, limits.memory, limits.disk)
+    # Where it can write and keep: unisolated it can write elsewhere too,
+    # where only the cap on each file holds it.
+    places = (project, mounts.workspace)
+    if not isinstance(sandbox, Unisolated):
+        places += mounts.writable
+    before = written_in(places) or 0
     with partial.open("w", encoding="utf-8") as out, errors.open("w", encoding="utf-8") as err:
         try:
             process = subprocess.Popen(
@@ -460,7 +468,7 @@ def _run(
             ) from error
         folders = sandbox.memory_folders() if isinstance(sandbox, Bubblewrap) else ()
         try:
-            stopped = _watch(process, timeout, limits, folders)
+            stopped = _watch(process, timeout, limits, folders, places, before)
         except subprocess.TimeoutExpired:
             _stop_group(process, STOP_GRACE_SECONDS)
             partial.unlink(missing_ok=True)
@@ -493,14 +501,21 @@ def _run(
 
 
 def _watch(
-    process: subprocess.Popen, timeout: float, limits: AgentLimits, folders: tuple[Path, ...]
+    process: subprocess.Popen,
+    timeout: float,
+    limits: AgentLimits,
+    folders: tuple[Path, ...],
+    places: tuple[Path, ...] = (),
+    before: int = 0,
 ) -> str | None:
     """Wait for the agent to end, looking at its whole tree every ``LIMIT_CHECK_SECONDS``.
 
     None once it has ended; the limit it went over, said as a reason, if
     its processes hold more than the memory limit together, run more than
     the task limit, or make too many files in the sandbox's in-memory
-    ``folders``. Raises ``subprocess.TimeoutExpired`` at ``timeout``.
+    ``folders``, or if the folders it writes to (``places``, which took
+    ``before`` bytes when it started) grow past the disk limit or hold too
+    many files. Raises ``subprocess.TimeoutExpired`` at ``timeout``.
     """
     deadline = time.monotonic() + timeout
     while True:
@@ -512,6 +527,8 @@ def _watch(
             if left <= LIMIT_CHECK_SECONDS:
                 raise
         over = over_limits(process.pid, limits.memory, limits.tasks, folders)
+        if over is None and places and limits.disk is not None:
+            over = over_disk(places, before, limits.disk, "its folders")
         if over is not None:
             return over
 
