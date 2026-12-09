@@ -7,6 +7,7 @@ where the limit counts only the agent's own processes. The stand-in agent
 here prints, as its report, the limits it finds itself under.
 """
 
+import errno
 import os
 import subprocess
 import sys
@@ -31,11 +32,13 @@ MIB = 2**20
 GIB = 2**30
 ROOT = os.geteuid() == 0
 PYTHON = os.path.normpath(os.path.abspath(sys.executable))
-# Reports the memory limit it runs under, as Claude Code reports its result.
+# Reports the memory and file size limits it runs under, as Claude Code
+# reports its result.
 REPORTS_LIMITS = (
     "import json, resource; "
     "print(json.dumps({'subtype': 'success', "
-    "'data': resource.getrlimit(resource.RLIMIT_DATA)}))"
+    "'data': resource.getrlimit(resource.RLIMIT_DATA), "
+    "'files': resource.getrlimit(resource.RLIMIT_FSIZE)}))"
 )
 
 
@@ -77,19 +80,23 @@ class LimitsTest(unittest.TestCase):
     def test_the_default_limits_are_a_gate_builds(self):
         self.assertEqual(AgentLimits.default(), AgentLimits(build_memory(), build_tasks()))
 
-    def test_an_unisolated_agent_runs_under_the_memory_limit_only(self):
-        agent, command = self.run_stand_in(Unisolated(), AgentLimits(3 * GIB, 100))
+    def test_an_unisolated_agent_runs_under_the_memory_and_file_limits_only(self):
+        agent, command = self.run_stand_in(Unisolated(), AgentLimits(3 * GIB, 100, 70 * MIB))
         self.assertEqual(agent.report["data"], [3 * GIB, 3 * GIB])
+        self.assertEqual(agent.report["files"], [70 * MIB, 70 * MIB])
         self.assertEqual(
-            command[:7], [PYTHON, "-I", "-c", MEMORY_LIMITER, str(3 * GIB), "-", sys.executable]
+            command[:7],
+            [PYTHON, "-I", "-c", MEMORY_LIMITER, str(3 * GIB), str(70 * MIB), sys.executable],
         )
         self.assertNotIn(TASK_LIMITER, command)
 
     def test_a_sandboxed_agent_gets_the_task_limit_inside_the_sandbox(self):
-        agent, command = self.run_stand_in(PassThrough(), AgentLimits(5 * GIB, 300))
+        agent, command = self.run_stand_in(PassThrough(), AgentLimits(5 * GIB, 300, GIB))
         self.assertEqual(agent.report["data"], [5 * GIB, 5 * GIB])
-        # Memory outside, so the sandbox itself inherits it; tasks inside.
-        self.assertEqual(command[:6], [PYTHON, "-I", "-c", MEMORY_LIMITER, str(5 * GIB), "-"])
+        self.assertEqual(agent.report["files"], [GIB, GIB])
+        # Memory and files outside, so the sandbox itself inherits them;
+        # tasks inside.
+        self.assertEqual(command[:6], [PYTHON, "-I", "-c", MEMORY_LIMITER, str(5 * GIB), str(GIB)])
         self.assertEqual(command[6], "env")
         self.assertEqual(
             command[7:12], [PYTHON, "-I", "-c", TASK_LIMITER, str(300 - SANDBOX_OWN_TASKS)]
@@ -100,6 +107,43 @@ class LimitsTest(unittest.TestCase):
         with mock.patch.object(engineer, "build_memory", return_value=6 * GIB):
             agent, _ = self.run_stand_in(Unisolated())
         self.assertEqual(agent.report["data"], [6 * GIB, 6 * GIB])
+
+    def test_by_default_it_may_write_half_its_workspaces_free_disk(self):
+        asked = []
+        real = gate.shutil.disk_usage
+
+        def disk_usage(folder):
+            asked.append(Path(folder))
+            return real(folder)._replace(free=10 * GIB + 1)
+
+        with mock.patch.object(gate.shutil, "disk_usage", side_effect=disk_usage):
+            agent, command = self.run_stand_in(Unisolated(), AgentLimits(3 * GIB, 100))
+        self.assertEqual(asked, [self.root])
+        self.assertEqual(command[5], str(5 * GIB))
+        self.assertEqual(agent.report["files"], [5 * GIB, 5 * GIB])
+
+    def test_a_file_written_past_the_disk_limit_stops_at_it(self):
+        # Python ignores the signal sent at the limit, so the write fails.
+        code = (
+            "import json, os\n"
+            "try:\n"
+            "    with open('big.bin', 'wb') as out:\n"
+            "        out.write(b'x' * (3 * 2**20))\n"
+            "    error = None\n"
+            "except OSError as failed:\n"
+            "    error = failed.errno\n"
+            "print(json.dumps({'subtype': 'success', 'error': error, "
+            "'size': os.path.getsize('big.bin')}))\n"
+        )
+        agent = run_agent(
+            self.root,
+            [sys.executable, "-c", code],
+            self.root / "agent.json",
+            60,
+            Unisolated(),
+            limits=AgentLimits(GIB, 100, MIB),
+        )
+        self.assertEqual((agent.report["error"], agent.report["size"]), (errno.EFBIG, MIB))
 
 
 def reporting(code: str) -> str:

@@ -77,6 +77,7 @@ from tenx.gate import (
     SANDBOX_OWN_TASKS,
     GateError,
     Result,
+    build_disk,
     build_memory,
     build_tasks,
     limited,
@@ -151,11 +152,14 @@ class AgentLimits:
 
     ``memory`` bytes of private writable memory in each process, and of
     memory held by all of them together; ``tasks`` processes and threads at
-    once. By default the same as one of the gate's builds.
+    once; ``disk`` bytes in any one file it writes, and written to its
+    folders in all, or, if None, half the free space on its workspace's disk
+    when it starts. By default the same as one of the gate's builds.
     """
 
     memory: int
     tasks: int
+    disk: int | None = None
 
     @classmethod
     def default(cls) -> AgentLimits:
@@ -368,7 +372,8 @@ def run_agent(
     With a sandbox, the agent sees only what ``mounts`` allow; without one
     it runs unisolated. Either way it and everything it starts are held to
     ``limits`` (``AgentLimits.default()`` if not given): each process to
-    the memory limit, and, in a sandbox, all of them to the task limit.
+    the memory limit, each file to the disk limit, and, in a sandbox, all of
+    them to the task limit.
 
     The agent's output goes to files rather than pipes. A command the agent
     started can outlive it and keep a pipe open, which would leave the runner
@@ -422,6 +427,8 @@ def _run(
     # longer an error the runner sees when it starts the command.
     if shutil.which(command[0], path=environment.get("PATH")) is None:
         raise EngineerError(f"{command[0]} was not found; install Claude Code and sign in first")
+    if limits.disk is None:
+        limits = replace(limits, disk=build_disk(project))
     inner = command
     if not isinstance(sandbox, Unisolated):
         # Set inside the sandbox's own user namespace, the task limit counts
@@ -431,8 +438,8 @@ def _run(
         started = sandbox.command(inner, mounts)
     except SandboxError as error:
         raise EngineerError(str(error)) from error
-    # Outside the sandbox, so every process in it inherits the memory limit.
-    started = limited(started, limits.memory)
+    # Outside the sandbox, so every process in it inherits the limits.
+    started = limited(started, limits.memory, limits.disk)
     with partial.open("w", encoding="utf-8") as out, errors.open("w", encoding="utf-8") as err:
         try:
             process = subprocess.Popen(
