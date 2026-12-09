@@ -423,6 +423,25 @@ and in the real sandbox, and check that each is stopped with the reason
 and leaves nothing running, and that an ordinary user's agent is refused
 a process past the limit inside the sandbox.
 
+Each agent may also write at most as much as a gate build: half the free
+space on its folder's disk when it starts. No file it or anything it
+starts writes can grow past that (`RLIMIT_FSIZE`, set before the sandbox
+starts, so it cannot be raised inside); Claude Code catches the signal
+sent at the limit, so its own write fails with "File too large", while
+the shell its Bash tool starts puts the signal back to its default, so a
+command run there is ended at the limit, the file stopping at exactly the
+limit either way. Every half second the runner also looks at how much the
+agent's folders have grown since it started (its own folder and, in the
+sandbox, its private Claude Code folder) and stops it past the limit or
+when they hold more than 100,000 files, saying why (for example
+`stopped: it wrote more than 20 GiB to its folders`). The tests run
+stand-in agents that write many files past a small limit to their own
+folder and, in the real sandbox, to the private Claude Code folder, make
+too many files, and write one file past the cap with the signal at its
+default, and check that each is stopped or held at the limit, that what
+the folder held before does not count, and that an agent within the
+limit reports as before.
+
 What the sandbox does not cover yet:
 
 - The agents keep network access, which Claude Code needs, so an agent
@@ -464,9 +483,11 @@ What the sandbox does not cover yet:
   there, which no limit counts. An agent's memory, its number of
   processes and threads when run as root or with `--unisolated`, and its
   files in the sandbox's folders in memory are checked only every half
-  second, as a gate build's are, and an agent may write to its own folder
-  without a disk limit. The contract's counting process has the same
-  memory limit, and its spill and file-size limits cannot be raised.
+  second, as a gate build's are, and so is how much it has written to its
+  folders in all; one that runs `--unisolated` can write elsewhere too,
+  held there only by the cap on each file. The contract's counting
+  process has the same memory limit, and its spill and file-size limits
+  cannot be raised.
 - An agent can read and change its own sign-in file, as Claude Code itself
   must, and with network access could send the token out.
 

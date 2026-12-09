@@ -432,8 +432,9 @@ files in its own folder and run `dbt`, and every other action is refused
 rather than asked about. It is pinned to the Sonnet model and stops after 60
 turns, US$0.75 of estimated usage or 30 minutes, whichever comes first (see
 [Spending policy](#spending-policy)). It and everything it starts are held
-to the same memory and process limits as a gate build; an agent whose
-processes pass one together is stopped, its run says why (for example
+to the same memory, process and disk limits as a gate build; an agent whose
+processes pass one together, or whose folders grow past half the disk's
+free space, is stopped, its run says why (for example
 `stopped: it ran more than 1,024 processes and threads at once`) and its
 usage row says `stopped`. Every agent role is run this way.
 

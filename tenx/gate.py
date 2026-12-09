@@ -1491,7 +1491,7 @@ def _build(
         command = limited(command, memory, disk)
     watch = memory is not None or tasks is not None
     watch_disk = memory is not None and disk is not None and workspace is not None
-    before = (written(workspace) or 0) if watch_disk else 0
+    before = (written_in((workspace,)) or 0) if watch_disk else 0
     with tempfile.TemporaryFile() as out:
         process = subprocess.Popen(
             command,
@@ -1519,18 +1519,9 @@ def _build(
                         break
                     if not watch_disk:
                         continue
-                    now = written(workspace)
-                    if now is None:
-                        stop = (
-                            f"the gate stopped the build: it made more than "
-                            f"{WORK_FOLDER_ENTRIES:,} files in its work folder"
-                        )
-                        break
-                    if now - before > disk:
-                        stop = (
-                            f"the gate stopped the build: it wrote more than "
-                            f"{size_text(disk)} to its work folder"
-                        )
+                    over = over_disk((workspace,), before, disk, "its work folder")
+                    if over is not None:
+                        stop = f"the gate stopped the build: {over}"
                         break
         finally:
             try:
@@ -1570,6 +1561,38 @@ def over_limits(
             f"it made more than {MEMORY_FOLDER_ENTRIES:,} files in its temporary folders in memory"
         )
     return None
+
+
+def over_disk(folders: tuple[Path, ...], before: int, disk: int, place: str) -> str | None:
+    """Whether ``folders`` have grown past ``disk`` bytes, said as a reason; None if not.
+
+    ``before`` is what they took when the writer started (``written_in``),
+    and ``place`` names them in the reason. Too many files in them is a
+    reason too.
+    """
+    now = written_in(folders)
+    if now is None:
+        return f"it made more than {WORK_FOLDER_ENTRIES:,} files in {place}"
+    if now - before > disk:
+        return f"it wrote more than {size_text(disk)} to {place}"
+    return None
+
+
+def written_in(folders: tuple[Path, ...]) -> int | None:
+    """What ``folders`` take on disk together, a folder inside another counted once.
+
+    None when one of them holds more than ``WORK_FOLDER_ENTRIES`` entries.
+    """
+    resolved = {Path(folder).resolve() for folder in folders}
+    total = 0
+    for folder in sorted(resolved):
+        if any(other != folder and other in folder.parents for other in resolved):
+            continue
+        found = written(folder)
+        if found is None:
+            return None
+        total += found
+    return total
 
 
 def written(folder: Path) -> int | None:
