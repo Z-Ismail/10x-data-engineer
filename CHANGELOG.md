@@ -23,6 +23,11 @@ Notable changes to this project.
 
 ### Security
 
+- Scouts run four at a time, and each had a whole agent's limits, so
+  together they could hold twice the computer's memory and write twice the
+  free disk before any one was stopped. The scouts that run at once now
+  share one agent's memory, process and disk limits equally, the disk read
+  once before any starts; a table on its own keeps the whole.
 - An agent could write to its own folders without limit and fill the
   computer's disk before its time limit. Every agent now has a gate
   build's disk limit, half the free space on its folder's disk when it
