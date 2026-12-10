@@ -724,17 +724,23 @@ def run_scouts(
     sandbox: Sandbox,
     checks: Path,
 ) -> tuple[ScoutNotes, ...]:
-    """Run a scout for every raw table, several at a time, and write their notes."""
+    """Run a scout for every raw table, several at a time, and write their notes.
+
+    The scouts that run at once share one agent's limits equally.
+    """
     folders = out / SCOUTS_DIR
     for profile in profiles:
         prepare_scout(folders / profile["table"], project, raw, profile)
     command = agent_command(claude, plugin, SCOUT)
+    # The scouts that run at once share one agent's limits between them.
+    limits = shared_limits(min(PARALLEL_SCOUTS, max(1, len(profiles))), out)
 
     def scout(profile: dict) -> AgentRun:
         table = profile["table"]
         report = folders / f"{table}.json"
         seen = mounts(folders / table, out, checks, claude)
-        return run_agent((folders / table).resolve(), command, report, timeout, sandbox, seen)
+        folder = (folders / table).resolve()
+        return run_agent(folder, command, report, timeout, sandbox, seen, limits)
 
     with ThreadPoolExecutor(max_workers=PARALLEL_SCOUTS) as pool:
         agents = list(pool.map(scout, profiles))
