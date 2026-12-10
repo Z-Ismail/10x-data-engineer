@@ -168,6 +168,22 @@ class AgentLimits:
         return cls(memory=build_memory(), tasks=build_tasks())
 
 
+def shared_limits(count: int, folder: Path, limits: AgentLimits | None = None) -> AgentLimits:
+    """The limits for each of ``count`` agents that run at the same time.
+
+    Each gets an equal share of ``limits`` (``AgentLimits.default()`` if
+    not given, with the disk read once from ``folder``), rounded down, so
+    that together they can never pass what one agent may use.
+    """
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise ValueError(f"count must be a whole number of at least 1, not {count!r}")
+    limits = limits or AgentLimits.default()
+    disk = build_disk(folder) if limits.disk is None else limits.disk
+    return AgentLimits(
+        memory=limits.memory // count, tasks=limits.tasks // count, disk=disk // count
+    )
+
+
 ENGINEER = Role(
     name="engineer",
     agent="tenx:engineer",
