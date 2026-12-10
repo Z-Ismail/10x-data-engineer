@@ -168,6 +168,22 @@ class AgentLimits:
         return cls(memory=build_memory(), tasks=build_tasks())
 
 
+def shared_limits(count: int, folder: Path, limits: AgentLimits | None = None) -> AgentLimits:
+    """The limits for each of ``count`` agents that run at the same time.
+
+    Each gets an equal share of ``limits`` (``AgentLimits.default()`` if
+    not given, with the disk read once from ``folder``), rounded down, so
+    that together they can never pass what one agent may use.
+    """
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise ValueError(f"count must be a whole number of at least 1, not {count!r}")
+    limits = limits or AgentLimits.default()
+    disk = build_disk(folder) if limits.disk is None else limits.disk
+    return AgentLimits(
+        memory=limits.memory // count, tasks=limits.tasks // count, disk=disk // count
+    )
+
+
 ENGINEER = Role(
     name="engineer",
     agent="tenx:engineer",
@@ -708,17 +724,23 @@ def run_scouts(
     sandbox: Sandbox,
     checks: Path,
 ) -> tuple[ScoutNotes, ...]:
-    """Run a scout for every raw table, several at a time, and write their notes."""
+    """Run a scout for every raw table, several at a time, and write their notes.
+
+    The scouts that run at once share one agent's limits equally.
+    """
     folders = out / SCOUTS_DIR
     for profile in profiles:
         prepare_scout(folders / profile["table"], project, raw, profile)
     command = agent_command(claude, plugin, SCOUT)
+    # The scouts that run at once share one agent's limits between them.
+    limits = shared_limits(min(PARALLEL_SCOUTS, max(1, len(profiles))), out)
 
     def scout(profile: dict) -> AgentRun:
         table = profile["table"]
         report = folders / f"{table}.json"
         seen = mounts(folders / table, out, checks, claude)
-        return run_agent((folders / table).resolve(), command, report, timeout, sandbox, seen)
+        folder = (folders / table).resolve()
+        return run_agent(folder, command, report, timeout, sandbox, seen, limits)
 
     with ThreadPoolExecutor(max_workers=PARALLEL_SCOUTS) as pool:
         agents = list(pool.map(scout, profiles))

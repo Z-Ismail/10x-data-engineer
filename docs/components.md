@@ -569,7 +569,11 @@ be a column of that table. The answers that pass are written together as
 `TABLE_NOTES.md` in the engineer's folder, and the engineer is told to read
 it before writing the staging models. An answer that fails its check is
 left out, and the run says why. Scouts are pinned to the Haiku model and
-each stops after 8 turns or US$0.10 of estimated usage. The cross-source
+each stops after 8 turns or US$0.10 of estimated usage. The scouts that
+run at once share one agent's memory, process and disk limits equally (a
+quarter each when four run), so together they can never use more than one
+agent may; a scout that passes its share is stopped and the run says why.
+The cross-source
 agent still runs unless `--no-cross-source` is given; the scouts run first,
 and neither sees the other's notes.
 

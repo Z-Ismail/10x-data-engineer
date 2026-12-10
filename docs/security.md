@@ -442,6 +442,17 @@ default, and check that each is stopped or held at the limit, that what
 the folder held before does not count, and that an agent within the
 limit reports as before.
 
+Scouts run up to four at a time, one per raw table. Those that run at
+once share one agent's limits equally, each figure divided by their
+number and rounded down, the disk read once before any starts: four
+scouts each get a quarter of the memory per process and together, of the
+processes and threads, and of the disk, so together they can never pass
+what one agent may use. On the smallest default (4 GiB) a scout still
+gets 1 GiB, under which Claude Code answered. The tests start four
+stand-in scouts for real, unisolated and in the real sandbox, check the
+limits each runs under, and check that a scout writing past its quarter
+is stopped while the same scout alone, under the whole limit, is not.
+
 What the sandbox does not cover yet:
 
 - The agents keep network access, which Claude Code needs, so an agent
