@@ -94,6 +94,7 @@ the gate could not run.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import math
@@ -104,6 +105,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -1407,23 +1409,61 @@ def build_project(
     return code, run_results, output
 
 
+# How many runs in this process share the default limits at the moment
+# (``share_limits``); every default below is divided by it.
+_shares = 1
+_shares_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def share_limits(count: int):
+    """Divide every default limit in this process by ``count`` while it lasts.
+
+    For ``count`` runs that run at the same time in one process, such as a
+    comparison's, each with its own agents, builds and counting: every
+    default figure (``build_memory``, ``build_tasks``, ``build_disk``) is
+    divided by ``count`` and rounded down, in every thread, so that together
+    the runs can never pass what one build may use. A share inside a share
+    multiplies. Figures given explicitly are not changed.
+    """
+    global _shares
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise ValueError(f"count must be a whole number of at least 1, not {count!r}")
+    with _shares_lock:
+        _shares *= count
+    try:
+        yield
+    finally:
+        with _shares_lock:
+            _shares //= count
+
+
 def build_memory() -> int:
-    """The default limit on a build's memory, in bytes: half the computer's, at least 4 GiB."""
+    """The default limit on a build's memory, in bytes: half the computer's, at least 4 GiB.
+
+    Divided by the runs that share it (``share_limits``).
+    """
     try:
         physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     except (ValueError, OSError):
         physical = 0
-    return max(BUILD_MEMORY_FLOOR, physical // 2)
+    return max(BUILD_MEMORY_FLOOR, physical // 2) // _shares
 
 
 def build_tasks() -> int:
-    """How many processes and threads a build may run at once: 1,024, or eight per processor."""
-    return max(BUILD_TASKS_FLOOR, TASKS_PER_PROCESSOR * (os.cpu_count() or 1))
+    """How many processes and threads a build may run at once: 1,024, or eight per processor.
+
+    Divided by the runs that share it (``share_limits``).
+    """
+    return max(BUILD_TASKS_FLOOR, TASKS_PER_PROCESSOR * (os.cpu_count() or 1)) // _shares
 
 
 def build_disk(folder: Path) -> int:
-    """How many bytes a build in ``folder`` may write: half what its disk has free now."""
-    return max(0, shutil.disk_usage(folder).free // BUILD_DISK_SHARE)
+    """How many bytes a build in ``folder`` may write: half what its disk has free now.
+
+    Divided by the runs that share it (``share_limits``).
+    """
+    return max(0, shutil.disk_usage(folder).free // BUILD_DISK_SHARE // _shares)
 
 
 def spill_limit(memory: int, folder: Path) -> int:
