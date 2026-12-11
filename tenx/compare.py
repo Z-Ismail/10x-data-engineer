@@ -46,8 +46,11 @@ Each run is an ordinary engineer run, in its own folder:
         comparison.txt                  the report
         comparison.json                 the same figures as JSON
 
-By default as many runs run at once as leave every agent at least 1 GiB of
-memory, at most 3; a larger --parallel is refused.
+Runs run at the same time in one process, and share one build's limits on
+memory, processes and disk while they run (tenx.gate.share_limits), so
+together they never use more than one run may. By default as many run at
+once as leave every agent at least 1 GiB of memory, at most 3; a larger
+--parallel is refused.
 
 A comparison that stops part way can be started again with the same
 command: runs that already have a gate verdict are kept, and the others are
@@ -80,7 +83,7 @@ from tenx.agreement import declared_rows, last_contract, score
 from tenx.engineer import ARCHITECT as ARCHITECT_ROLE
 from tenx.engineer import PARALLEL_SCOUTS, EngineerError
 from tenx.engineer import run as engineer_run
-from tenx.gate import GIB, GateError, build_memory, load_declaration
+from tenx.gate import GIB, GateError, build_memory, load_declaration, share_limits
 from tenx.policy import CROSS_SOURCE, ENGINEER, SCOUT, Policy
 from tenx.profile import discover
 
@@ -1209,7 +1212,8 @@ def _execute(out: Path, order: list[Trial], call, parallel: int, progress) -> No
     """Run every planned run without a verdict, at most `parallel` at a time.
 
     `call(trial, folder)` makes one run in an empty folder; an error is
-    reported and the run left without a verdict.
+    reported and the run left without a verdict. The runs share one build's
+    limits (``share_limits``) while they run.
     """
     pending = [trial for trial in order if outcome(out, trial).gate is None]
     lock = threading.Lock()
@@ -1229,7 +1233,7 @@ def _execute(out: Path, order: list[Trial], call, parallel: int, progress) -> No
             finished[0] += 1
             progress(f"[{finished[0]}/{len(order)}] {trial.folder}: {note}")
 
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
+    with share_limits(parallel), ThreadPoolExecutor(max_workers=parallel) as pool:
         for future in [pool.submit(one, trial) for trial in pending]:
             future.result()
 
