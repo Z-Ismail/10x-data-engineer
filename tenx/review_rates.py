@@ -25,7 +25,7 @@ from tenx import artefacts
 from tenx import review as packets
 from tenx.adapters.duckdb import DuckDBGate, DuckDBProfiler
 from tenx.backends.claude_code import ClaudeCode
-from tenx.compare import CostNotApproved, Tally, interval
+from tenx.compare import PARALLEL_HELP, CostNotApproved, Tally, at_once, interval
 from tenx.engineer import (
     PLUGIN_COPY_DIR,
     PLUGIN_DIR,
@@ -34,6 +34,7 @@ from tenx.engineer import (
     mounts,
     stage_plugin,
 )
+from tenx.gate import share_limits
 from tenx.ledger import role_usage
 from tenx.policy import Policy
 from tenx.ports import (
@@ -448,7 +449,7 @@ def measure(
     kit: Callable[[Path], Kit],
     profiler,
     seed: int = 0,
-    parallel: int = 3,
+    parallel: int | None = None,
     approve_cost: bool = False,
     progress=print,
     role: Role = REVIEWER,
@@ -460,7 +461,11 @@ def measure(
     kept; one cut off part way is started again. The reviews still to do
     are priced first: above the policy's limit nothing is written or run
     unless ``approve_cost`` is true.
+
+    At most ``parallel`` run at a time (by default as many as fit, at most
+    3; ``tenx.compare.at_once``), sharing one build's limits while they run.
     """
+    parallel = at_once(parallel)
     bed, out = Path(bed).resolve(), Path(out).resolve()
     answers = read_answers(bed)
     settings = _settings(bed, datasets, goal, declaration, seed)
@@ -519,7 +524,7 @@ def measure(
             done[0] += 1
             progress(f"[{done[0]}/{len(order)}] {dataset} {project}: {outcome}")
 
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
+    with share_limits(parallel), ThreadPoolExecutor(max_workers=parallel) as pool:
         for future in [pool.submit(one, pair) for pair in pending]:
             future.result()
     return report(out)
@@ -577,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--checks", type=Path, required=True, help="the gate's declaration")
     start.add_argument("--out", type=Path, required=True, help="folder for the measurement")
     start.add_argument("--seed", type=int, default=0, help="seed for the order of the reviews")
-    start.add_argument("--parallel", type=int, default=3, help="reviews at a time (default 3)")
+    start.add_argument("--parallel", type=int, help=PARALLEL_HELP)
     start.add_argument("--claude", default="claude", help="the Claude Code program")
     start.add_argument("--approve-cost", action="store_true", help="go ahead above US$5")
     start.add_argument(

@@ -23,6 +23,13 @@ Notable changes to this project.
 
 ### Security
 
+- Comparisons and the review, diagnosis and fix measurements run three
+  whole runs at once, and each run's agents, builds and counts had one
+  build's whole limits, so together they could hold three times the
+  memory floor and write one and a half times the free disk before any
+  was stopped. The runs that run at once now share one build's limits
+  equally; `--parallel` defaults to as many as leave every agent 1 GiB of
+  memory, at most 3, and a larger number is refused.
 - Scouts run four at a time, and each had a whole agent's limits, so
   together they could hold twice the computer's memory and write twice the
   free disk before any one was stopped. The scouts that run at once now

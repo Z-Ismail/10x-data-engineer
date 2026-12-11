@@ -453,6 +453,18 @@ stand-in scouts for real, unisolated and in the real sandbox, check the
 limits each runs under, and check that a scout writing past its quarter
 is stopped while the same scout alone, under the whole limit, is not.
 
+The measurements (`python -m tenx.compare`, `tenx.review_rates`,
+`tenx.diagnosis_rates`, `tenx.fix_rates`) run several whole runs at once
+in one process. While they run, every default limit in that process (a
+build's memory per process and together, its processes and threads and
+its disk, which the agents and the contract's count take too) is divided
+by the number of runs at once, so together they never pass what one run
+may use. No more run at once than leave every agent 1 GiB of memory,
+counting the scouts of an arm that runs them; a larger `--parallel` is
+refused. The tests start stand-in agents through the agent runner in two
+runs at once, unisolated and in the real sandbox, and a real dbt build in
+each of two runs, and check that each runs under half the limits.
+
 What the sandbox does not cover yet:
 
 - The agents keep network access, which Claude Code needs, so an agent
