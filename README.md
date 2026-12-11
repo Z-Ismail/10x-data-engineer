@@ -193,7 +193,8 @@ A spec's rules are counted on the raw files under the same limits.
 Each agent, and everything it starts, has a gate build's limits on memory,
 processes and disk: no file it writes can grow past half the disk's free
 space when it starts, and an agent whose folders grow past that is stopped.
-Scouts that run at the same time share those limits equally.
+Scouts that run at the same time share those limits equally, as do the
+runs a comparison runs at once.
 The agents keep network access, which Claude Code needs, but not
 the system's sockets (such as Docker's), except those that answer name
 lookups, and on x86_64 and aarch64 they cannot open a Unix socket at all.

@@ -623,7 +623,22 @@ engineer in four ways, called arms: alone, with scouts, with the
 cross-source agent, and with both. Every arm runs the same number of times
 on every dataset, and the gate decides each run. `make compare` does this
 on eight demo datasets (seeds 1, 7, 42 and 2026, each with 200 and 1,000
-companies), four times each: 128 runs, three at a time.
+companies), four times each: 128 runs, up to three at a time.
+
+Runs that run at the same time share one build's limits on memory,
+processes and disk, each figure divided by the number running
+(`tenx.gate.share_limits`), so together they never use more than one run
+may; inside a run, its scouts share the run's share. By default as many
+run at once as leave every agent at least 1 GiB of memory, at most three.
+An arm with scouts runs four of them on the demo's four tables, so where
+half the computer's memory (the build's limit, at least 4 GiB) is under
+8 GiB the comparison runs one run at a time, from 8 GiB two and from 12 GiB
+three. `--parallel N` asks for N;
+more than the computer allows is refused before anything is written:
+
+```
+error: 3 runs at a time would leave each agent 341 MiB of memory, under the 1024 MiB it needs; this computer allows at most 1
+```
 
 The runs are taken in blocks of one dataset and one trial number, and the
 four arms of a block start in a random order, so a change in the service
@@ -1106,7 +1121,7 @@ and the gate failed it: the spec guides the engineer, the gate decides.
 make compare-architect ARCHITECT_FLAGS=--approve-cost
 python -m tenx.compare architect --raw NAME=FOLDER [--raw NAME=FOLDER ...] \
     --goal demo/brief.md --checks tests/fixtures/demo_gate.json \
-    --out runs/compare-architect [--trials 4] [--parallel 3] [--approve-cost]
+    --out runs/compare-architect [--trials 4] [--parallel N] [--approve-cost]
 python -m tenx.compare report runs/compare-architect
 ```
 
@@ -1119,7 +1134,7 @@ pass rate with a 95% Beta interval, and the Architect **helps** when the
 chance that its pass rate is higher than the run without it is at least
 0.98, **hurts** when the chance that it is lower is, and is **not shown**
 otherwise. `make compare-architect` runs the brief goal on the eight
-comparison datasets four times each: 64 runs, three at a time. It resumes
+comparison datasets four times each: 64 runs, up to three at a time. It resumes
 like the other comparisons.
 
 When an Architect run finishes, its spec is scored against the gate's
@@ -1230,7 +1245,7 @@ separately, with live runs (below).
 make parity PARITY_FLAGS=--approve-cost
 python -m tenx.compare paired --raw NAME=FOLDER [--raw NAME=FOLDER ...] \
     --goal demo/goal.md --checks tests/fixtures/demo_gate.json --out runs/parity \
-    [--trials 8] [--parallel 3] [--approve-cost]
+    [--trials 8] [--parallel N] [--approve-cost]
 python -m tenx.compare report runs/parity
 ```
 
@@ -1239,7 +1254,7 @@ and the graph run (`tenx.run`), each with the cross-source agent and real
 Claude Code, on the same datasets. A pair is one dataset and one trial
 number: its two runs are next to each other in the order, and which goes
 first is drawn from a seed. `make parity` runs the eight comparison datasets
-eight times each: 64 pairs, 128 runs, three at a time. It resumes like
+eight times each: 64 pairs, 128 runs, up to three at a time. It resumes like
 `make compare`: a run without a gate verdict is run again from an empty
 folder, and a pair counts only when both of its runs have a verdict.
 
@@ -1301,7 +1316,7 @@ that day, Claude Code version, goal and data.
 make repairs REPAIRS_FLAGS=--approve-cost
 python -m tenx.compare repairs --raw NAME=FOLDER [--raw NAME=FOLDER ...] \
     --goal demo/goal.md --checks tests/fixtures/demo_gate.json --out runs/repairs \
-    [--trials 4] [--repairs 2] [--no-cross-source] [--parallel 3] [--approve-cost]
+    [--trials 4] [--repairs 2] [--no-cross-source] [--parallel N] [--approve-cost]
 python -m tenx.compare report runs/repairs
 ```
 
@@ -1327,7 +1342,7 @@ with repairs; it does not decide the verdict.
 
 `make repairs` runs the engineer alone (`--no-cross-source`), where a first
 attempt fails often enough for a repair to show, on the eight comparison
-datasets four times each: 32 runs, three at a time. With the cross-source
+datasets four times each: 32 runs, up to three at a time. With the cross-source
 agent, which passes nearly every first attempt on the demo data, a gain
 could hardly show. A run left without a verdict is not counted and runs
 again on the next start; a start with another number of repairs, or with

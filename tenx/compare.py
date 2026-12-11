@@ -10,14 +10,14 @@ worked out exactly rather than by sampling, so the same runs always give the
 same figures.
 
     python -m tenx.compare run --raw NAME=FOLDER [--raw NAME=FOLDER ...]
-        --goal <file> --checks <file> --out <folder> [--trials 4] [--parallel 3]
+        --goal <file> --checks <file> --out <folder> [--trials 4] [--parallel N]
     python -m tenx.compare paired --raw NAME=FOLDER [--raw NAME=FOLDER ...]
-        --goal <file> --checks <file> --out <folder> [--trials 8] [--parallel 3]
+        --goal <file> --checks <file> --out <folder> [--trials 8] [--parallel N]
     python -m tenx.compare repairs --raw NAME=FOLDER [--raw NAME=FOLDER ...]
         --goal <file> --checks <file> --out <folder> [--trials 4] [--repairs 2]
-        [--no-cross-source] [--parallel 3]
+        [--no-cross-source] [--parallel N]
     python -m tenx.compare architect --raw NAME=FOLDER [--raw NAME=FOLDER ...]
-        --goal <file> --checks <file> --out <folder> [--trials 4] [--parallel 3]
+        --goal <file> --checks <file> --out <folder> [--trials 4] [--parallel N]
     python -m tenx.compare report <folder>
 
 ``paired`` compares two runners rather than arms: today's runner and the
@@ -45,6 +45,12 @@ Each run is an ordinary engineer run, in its own folder:
         runs/<dataset>/<arm>/<trial>/   one engineer run, with its usage.json
         comparison.txt                  the report
         comparison.json                 the same figures as JSON
+
+Runs run at the same time in one process, and share one build's limits on
+memory, processes and disk while they run (tenx.gate.share_limits), so
+together they never use more than one run may. By default as many run at
+once as leave every agent at least 1 GiB of memory, at most 3; a larger
+--parallel is refused.
 
 A comparison that stops part way can be started again with the same
 command: runs that already have a gate verdict are kept, and the others are
@@ -75,9 +81,9 @@ from pathlib import Path
 from tenx import artefacts, parity
 from tenx.agreement import declared_rows, last_contract, score
 from tenx.engineer import ARCHITECT as ARCHITECT_ROLE
-from tenx.engineer import EngineerError
+from tenx.engineer import PARALLEL_SCOUTS, EngineerError
 from tenx.engineer import run as engineer_run
-from tenx.gate import GateError, load_declaration
+from tenx.gate import GIB, GateError, build_memory, load_declaration, share_limits
 from tenx.policy import CROSS_SOURCE, ENGINEER, SCOUT, Policy
 from tenx.profile import discover
 
@@ -1160,9 +1166,40 @@ def _start(
     return order
 
 
-def _check_inputs(datasets: dict[str, Path], goal: Path, checks: Path, parallel: int) -> None:
-    if not isinstance(parallel, int) or isinstance(parallel, bool) or parallel < 1:
-        raise ValueError(f"parallel must be a whole number of at least 1, not {parallel!r}")
+# The least private memory an agent may be given: Claude Code answered under
+# a 1 GiB limit and failed under 256 MiB.
+SMALLEST_AGENT_MEMORY = GIB
+# How many runs run at the same time when not asked, if they fit.
+DEFAULT_PARALLEL = 3
+PARALLEL_HELP = "runs at the same time (default: as many as fit, at most 3)"
+
+
+def at_once(asked: int | None, agents: int = 1) -> int:
+    """How many runs to run at the same time.
+
+    Runs that run together share one build's limits (``share_limits``), and
+    each run may have ``agents`` agents at once sharing its own (the
+    scouts), so the most is the largest number that still leaves each agent
+    ``SMALLEST_AGENT_MEMORY``, and never less than one. Not asked, the
+    smaller of ``DEFAULT_PARALLEL`` and the most; asked for more than the
+    most, refused.
+    """
+    whole = build_memory()
+    most = max(1, whole // agents // SMALLEST_AGENT_MEMORY)
+    if asked is None:
+        return min(DEFAULT_PARALLEL, most)
+    if not isinstance(asked, int) or isinstance(asked, bool) or asked < 1:
+        raise ValueError(f"parallel must be a whole number of at least 1, not {asked!r}")
+    if asked > most:
+        each = whole // asked // agents // 2**20
+        raise ValueError(
+            f"{asked} runs at a time would leave each agent {each} MiB of memory, under the "
+            f"{SMALLEST_AGENT_MEMORY // 2**20} MiB it needs; this computer allows at most {most}"
+        )
+    return asked
+
+
+def _check_inputs(datasets: dict[str, Path], goal: Path, checks: Path) -> None:
     for name, folder in datasets.items():
         if not Path(folder).is_dir():
             raise ValueError(f"the raw folder for {name}, {folder}, is not a folder")
@@ -1175,7 +1212,8 @@ def _execute(out: Path, order: list[Trial], call, parallel: int, progress) -> No
     """Run every planned run without a verdict, at most `parallel` at a time.
 
     `call(trial, folder)` makes one run in an empty folder; an error is
-    reported and the run left without a verdict.
+    reported and the run left without a verdict. The runs share one build's
+    limits (``share_limits``) while they run.
     """
     pending = [trial for trial in order if outcome(out, trial).gate is None]
     lock = threading.Lock()
@@ -1195,7 +1233,7 @@ def _execute(out: Path, order: list[Trial], call, parallel: int, progress) -> No
             finished[0] += 1
             progress(f"[{finished[0]}/{len(order)}] {trial.folder}: {note}")
 
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
+    with share_limits(parallel), ThreadPoolExecutor(max_workers=parallel) as pool:
         for future in [pool.submit(one, trial) for trial in pending]:
             future.result()
 
@@ -1212,7 +1250,7 @@ def run_comparison(
     arms: Sequence[str] = tuple(ARMS),
     trials: int = 4,
     seed: int = 0,
-    parallel: int = 3,
+    parallel: int | None = None,
     claude: str = "claude",
     runner=None,
     progress=print,
@@ -1229,10 +1267,13 @@ def run_comparison(
     is written or run unless `approve_cost` is true.
     """
     runner = runner or engineer_run
-    _check_inputs(datasets, goal, checks, parallel)
+    _check_inputs(datasets, goal, checks)
     out = Path(out)
     rules = Policy()
     tables = {name: len(discover(Path(folder))) for name, folder in datasets.items()}
+    # Each run with scouts runs up to four agents at once.
+    scouts = max(1, min(PARALLEL_SCOUTS, max(tables.values(), default=1)))
+    parallel = at_once(parallel, scouts if any(ARMS[a][0] for a in arms if a in ARMS) else 1)
     order = _order(out, list(datasets), arms, trials, seed)
     cost = estimate([t for t in order if outcome(out, t).gate is None], tables, rules)
     if cost.typical_usd > rules.approve_above_usd and not approve_cost:
@@ -1290,7 +1331,7 @@ def run_paired(
     out: Path,
     trials: int = 8,
     seed: int = 0,
-    parallel: int = 3,
+    parallel: int | None = None,
     claude: str = "claude",
     runners: dict | None = None,
     progress=print,
@@ -1308,7 +1349,8 @@ def run_paired(
     runners = runners or PAIRED_RUNNERS
     if set(runners) != set(PAIRED_ARMS):
         raise ValueError(f"a runner is needed for each of {', '.join(PAIRED_ARMS)}")
-    _check_inputs(datasets, goal, checks, parallel)
+    _check_inputs(datasets, goal, checks)
+    parallel = at_once(parallel)
     out = Path(out)
     rules = Policy()
     tables = {name: len(discover(Path(folder))) for name, folder in datasets.items()}
@@ -1338,7 +1380,7 @@ def run_repairs(
     repairs: int = 2,
     cross_source: bool = True,
     seed: int = 0,
-    parallel: int = 3,
+    parallel: int | None = None,
     claude: str = "claude",
     runner=None,
     progress=print,
@@ -1355,7 +1397,8 @@ def run_repairs(
     if not isinstance(repairs, int) or isinstance(repairs, bool) or not 1 <= repairs <= 3:
         raise ValueError(f"repairs must be a whole number from 1 to 3, not {repairs!r}")
     runner = runner or run_graph
-    _check_inputs(datasets, goal, checks, parallel)
+    _check_inputs(datasets, goal, checks)
+    parallel = at_once(parallel)
     out = Path(out)
     rules = Policy()
     tables = {name: len(discover(Path(folder))) for name, folder in datasets.items()}
@@ -1405,7 +1448,7 @@ def run_architect(
     out: Path,
     trials: int = 4,
     seed: int = 0,
-    parallel: int = 3,
+    parallel: int | None = None,
     claude: str = "claude",
     runner=None,
     progress=print,
@@ -1421,7 +1464,8 @@ def run_architect(
     unless `approve_cost` is true.
     """
     runner = runner or run_graph
-    _check_inputs(datasets, goal, checks, parallel)
+    _check_inputs(datasets, goal, checks)
+    parallel = at_once(parallel)
     out = Path(out)
     rules = Policy()
     tables = {name: len(discover(Path(folder))) for name, folder in datasets.items()}
@@ -1484,7 +1528,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     start.add_argument("--trials", type=int, default=4, help="runs of each arm on each dataset")
     start.add_argument("--seed", type=int, default=0, help="seed for the order of the runs")
-    start.add_argument("--parallel", type=int, default=3, help="runs at the same time")
+    start.add_argument("--parallel", type=int, help=PARALLEL_HELP)
     start.add_argument(
         "--approve-cost",
         action="store_true",
@@ -1509,7 +1553,7 @@ def main(argv: list[str] | None = None) -> int:
     paired.add_argument("--out", type=Path, required=True, help="folder for the comparison")
     paired.add_argument("--trials", type=int, default=8, help="pairs on each dataset")
     paired.add_argument("--seed", type=int, default=0, help="seed for the order of the runs")
-    paired.add_argument("--parallel", type=int, default=3, help="runs at the same time")
+    paired.add_argument("--parallel", type=int, help=PARALLEL_HELP)
     paired.add_argument(
         "--approve-cost",
         action="store_true",
@@ -1543,7 +1587,7 @@ def main(argv: list[str] | None = None) -> int:
         help="run the cross-source agent first (default: on); --no-cross-source for the engineer alone",
     )
     fix.add_argument("--seed", type=int, default=0, help="seed for the order of the runs")
-    fix.add_argument("--parallel", type=int, default=3, help="runs at the same time")
+    fix.add_argument("--parallel", type=int, help=PARALLEL_HELP)
     fix.add_argument(
         "--approve-cost",
         action="store_true",
@@ -1568,7 +1612,7 @@ def main(argv: list[str] | None = None) -> int:
     spec.add_argument("--out", type=Path, required=True, help="folder for the comparison")
     spec.add_argument("--trials", type=int, default=4, help="runs of each arm on each dataset")
     spec.add_argument("--seed", type=int, default=0, help="seed for the order of the runs")
-    spec.add_argument("--parallel", type=int, default=3, help="runs at the same time")
+    spec.add_argument("--parallel", type=int, help=PARALLEL_HELP)
     spec.add_argument(
         "--approve-cost",
         action="store_true",
