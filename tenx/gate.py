@@ -113,7 +113,7 @@ from pathlib import Path
 
 import duckdb
 
-from tenx.processes import folder_files, tree_look
+from tenx.processes import alive, end_tree, folder_files, tree_look
 from tenx.profile import (
     ProfileError,
     discover,
@@ -1564,6 +1564,10 @@ def _build(
                         stop = f"the gate stopped the build: {over}"
                         break
         finally:
+            # A process that left the group is found through its parents
+            # only while the build's first process lives.
+            if process.returncode is None:
+                end_tree(process.pid)
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -1709,7 +1713,7 @@ def _running_in(group: int) -> bool:
             fields = (entry / "stat").read_text().rpartition(")")[2].split()
         except (OSError, ValueError):
             continue
-        if len(fields) > 2 and fields[2] == str(group) and fields[0] not in ("Z", "X"):
+        if len(fields) > 2 and fields[2] == str(group) and alive(fields):
             return True
     return False
 

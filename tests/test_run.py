@@ -32,14 +32,18 @@ from tenx.gate import expected_rows, load_declaration, source_files
 ROOT = Path(__file__).resolve().parent.parent
 
 # Started as the engineer while the file STUB_KILL_ONCE names does not exist,
-# the stand-in makes it and kills the runner that started it.
+# the stand-in makes it and kills the run that started it (its nearest
+# ancestor running tenx.run; an unisolated agent's parent is its keeper).
 KILL_ONCE = """
 import os, signal, sys
 from pathlib import Path
 marker = os.environ.get("STUB_KILL_ONCE")
 if "tenx:engineer" in sys.argv and marker and not Path(marker).exists():
     Path(marker).write_text("killed")
-    os.kill(os.getppid(), signal.SIGKILL)
+    pid = os.getppid()
+    while b"tenx.run" not in Path(f"/proc/{pid}/cmdline").read_bytes():
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+    os.kill(pid, signal.SIGKILL)
     sys.exit(1)
 """
 

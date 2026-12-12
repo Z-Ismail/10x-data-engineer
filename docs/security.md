@@ -63,8 +63,10 @@ sandbox, and refuses where none can be set up unless given `--unisolated`.
 Each build runs in its own process group and is stopped after 20 minutes
 (`--build-timeout`), so a model that never finishes cannot hold the gate or
 the run; whatever a build leaves running is killed when it ends, and in the
-sandbox nothing survives bubblewrap. The tests stop real builds whose Python
-model sleeps and starts another process, both with and without the sandbox.
+sandbox nothing survives bubblewrap; unisolated on Linux, the keeper (below)
+kills a process that left the build's session too. The tests stop real
+builds whose Python model sleeps and starts another process, both with and
+without the sandbox.
 Each build also starts with a limit on the private memory it can use
 (`RLIMIT_DATA`: its heap, anonymous mappings and thread stacks): half the
 computer's memory, at least 4 GiB (`--build-memory GIB`). Every process the
@@ -282,8 +284,16 @@ is refused, and allowed with neither.
 The graph run (`python -m tenx.run`) uses the same sandbox for its agents
 and the gate's builds. Its checkpoint file, attempt manifests and spending
 records are in the run folder, which no agent can see. If the run is
-killed, bubblewrap stops the agent it had started (`--die-with-parent`); a
-run started with `--unisolated` leaves that agent running until it ends.
+killed, bubblewrap stops the agent it had started (`--die-with-parent`).
+On Linux a run started with `--unisolated` starts each agent, gate build
+and count through a small keeper process instead: it makes itself a child
+subreaper (`PR_SET_CHILD_SUBREAPER`), so that every process the command
+starts stays below it even when it leaves its session and its parent ends;
+when the command ends it kills whatever the command left, and when the run
+that started it ends (it looks every tenth of a second) it kills the
+command and everything below it. The run's limits and stops therefore see
+and reach those processes too. Elsewhere an unisolated run has no keeper,
+and a killed run leaves its agent running until it ends.
 
 Environment variables are kept out of the sandbox unless they are on a
 short list, because a model the agent writes can read any variable it is
@@ -483,10 +493,9 @@ What the sandbox does not cover yet:
 - The names of abstract sockets stay readable in `/proc/net/unix`.
 - A gate build's total memory is checked every half second, so its
   processes can pass the limit together by what they take in that time
-  before the build is stopped (one process cannot pass its own limit), and
-  a build run with `--unisolated` loses sight of a process that leaves its
-  session and its parent. Run as root, where bubblewrap makes no user
-  namespace and the kernel does not apply `RLIMIT_NPROC`, or with
+  before the build is stopped (one process cannot pass its own limit). Run
+  as root, where bubblewrap makes no user namespace and the kernel does not
+  apply `RLIMIT_NPROC`, or with
   `--unisolated`, a build's number of processes and threads is checked only
   every half second, so a model can start many more in that time (about
   2,000 in a test) before the build is stopped. Its
@@ -513,6 +522,10 @@ What the sandbox does not cover yet:
   cannot be raised.
 - An agent can read and change its own sign-in file, as Claude Code itself
   must, and with network access could send the token out.
+- A command run with `--unisolated` can still leave a process the run
+  never sees: by asking something outside the run to start it (a user
+  service, `at`, a desktop service) or by killing its keeper, as your own
+  programs can. Off Linux an unisolated run has no keeper at all.
 
 Until these are closed, run the agents only on data you would be comfortable
 sharing with them.

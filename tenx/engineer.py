@@ -95,6 +95,7 @@ from tenx.ledger import render as render_usage
 from tenx.overlap import overlap_folder, write_report
 from tenx.policy import Policy
 from tenx.ports import AgentRun, Role
+from tenx.processes import end_tree
 from tenx.profile import ProfileError, profile_folder
 from tenx.reviewer import SCHEMA as REVIEW_SCHEMA
 from tenx.sample import sample
@@ -368,7 +369,9 @@ def _stop_group(process: subprocess.Popen, grace: float) -> None:
     try:
         process.wait(timeout=grace)
     except subprocess.TimeoutExpired:
-        pass
+        # Its whole tree first: a command that left the group is found
+        # through its parents only while the agent's first process lives.
+        end_tree(process.pid)
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -492,7 +495,10 @@ def _run(
             return AgentRun(process.returncode, None, timed_out_after=timeout)
         finally:
             # Commands the agent left running when it ended are stopped too,
-            # and an agent over a limit at once, with all it started.
+            # and an agent over a limit at once, with all it started, those
+            # that left its group included.
+            if process.returncode is None:
+                end_tree(process.pid)
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
