@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from tenx.processes import tree
+from tenx.processes import _running, tree
 from tenx.sandbox import KEEPER_REFUSED, Mounts, Unisolated, kept
 
 LINUX = sys.platform.startswith("linux")
@@ -95,6 +95,13 @@ def kill(token: str) -> None:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+def kill_pid(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 @unittest.skipUnless(LINUX, "the keeper is used on Linux only")
@@ -275,6 +282,29 @@ class KeeperTest(unittest.TestCase):
         self.assertEqual(result.returncode, KEEPER_REFUSED)
         self.assertIn("has already ended", result.stderr)
         self.assertFalse(self.mark.exists())
+
+    def test_a_process_whose_first_thread_ended_is_ended(self):
+        # It left its session and ended its first thread, so it shows as ended
+        # while its other thread runs on.
+        code = (
+            "import ctypes, os, sys, threading, time\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            "    open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+            "    threading.Thread(target=time.sleep, args=(600,)).start()\n"
+            "    ctypes.CDLL(None).pthread_exit(None)\n"
+            "time.sleep(1)\n"
+        )
+        result = subprocess.run(
+            kept([sys.executable, "-c", code, str(self.own)]), check=False, timeout=60
+        )
+        self.assertEqual(result.returncode, 0)
+        left = int(self.own.read_text())
+        self.addCleanup(kill_pid, left)
+        deadline = time.monotonic() + 5
+        while _running(left):
+            self.assertLess(time.monotonic(), deadline, "its other thread still runs")
+            time.sleep(0.05)
 
     def test_a_deep_chain_that_left_its_sessions_is_ended(self):
         # Five generations, each in a session of its own, the first ending after 2 s.

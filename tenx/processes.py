@@ -149,7 +149,24 @@ def end_tree(root: int, limit: float = END_TREE_SECONDS, proc: Path = PROC) -> N
 def _running(pid: int, proc: Path = PROC) -> bool:
     """Whether ``pid`` is there and has not ended (an ended one waits to be reaped)."""
     fields = _stat(proc / str(pid) / "stat")
-    return bool(fields) and fields[0] not in ("Z", "X")
+    return fields is not None and alive(fields)
+
+
+def alive(fields: list[str]) -> bool:
+    """Whether the process whose stat ``fields`` (after its name) these are has not ended.
+
+    A process whose first thread has ended shows as ended while its other
+    threads still run and hold its files, so it counts as running until
+    it has one thread left.
+    """
+    if not fields:
+        return False
+    if fields[0] not in ("Z", "X"):
+        return True
+    try:
+        return int(fields[STAT_THREADS]) > 1
+    except (IndexError, ValueError):
+        return False
 
 
 def folder_files(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -> int:

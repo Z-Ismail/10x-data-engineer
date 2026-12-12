@@ -113,7 +113,7 @@ from pathlib import Path
 
 import duckdb
 
-from tenx.processes import end_tree, folder_files, tree_look
+from tenx.processes import alive, end_tree, folder_files, tree_look
 from tenx.profile import (
     ProfileError,
     discover,
@@ -1713,7 +1713,7 @@ def _running_in(group: int) -> bool:
             fields = (entry / "stat").read_text().rpartition(")")[2].split()
         except (OSError, ValueError):
             continue
-        if len(fields) > 2 and fields[2] == str(group) and fields[0] not in ("Z", "X"):
+        if len(fields) > 2 and fields[2] == str(group) and alive(fields):
             return True
     return False
 

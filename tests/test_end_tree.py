@@ -17,7 +17,8 @@ import unittest
 import uuid
 from pathlib import Path
 
-from tenx.processes import end_tree
+from tenx.gate import _running_in
+from tenx.processes import _running, alive, end_tree
 
 # A first process with a child and grandchild in its group, a child that
 # left the group, and a child that ended and is never waited for.
@@ -117,6 +118,57 @@ class EndTreeTest(unittest.TestCase):
         end_tree(lone.pid)
         self.assertLess(time.monotonic() - started, 0.5)
         self.assertIsNone(lone.poll())
+
+
+# A process whose first thread ends while another runs on.
+FIRST_THREAD_ENDS = """\
+import ctypes, threading, time
+threading.Thread(target=time.sleep, args=(600,)).start()
+ctypes.CDLL(None).pthread_exit(None)
+"""
+
+
+def fields(state: str, threads: str = "1") -> list[str]:
+    """Stat fields after the name: state, parent, group, ..., threads at 17."""
+    return [state, "1", "10", *["0"] * 14, threads, "0"]
+
+
+class AliveTest(unittest.TestCase):
+    def test_states(self):
+        self.assertTrue(alive(fields("R")))
+        self.assertTrue(alive(fields("S", "4")))
+        self.assertTrue(alive(fields("D")))
+        self.assertFalse(alive(fields("Z")))
+        self.assertFalse(alive(fields("X")))
+
+    def test_ended_first_thread_with_others_running(self):
+        self.assertTrue(alive(fields("Z", "2")))
+
+    def test_unreadable(self):
+        self.assertFalse(alive([]))
+        self.assertFalse(alive(["Z"]))
+        self.assertFalse(alive(fields("Z", "many")))
+
+    @unittest.skipUnless(Path("/proc/self/stat").exists(), "needs /proc")
+    def test_a_real_process_whose_first_thread_ended(self):
+        process = subprocess.Popen(
+            [sys.executable, "-c", FIRST_THREAD_ENDS], start_new_session=True
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 10
+        while Path(f"/proc/{process.pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        # Shown as ended, but its other thread still runs and holds its files.
+        self.assertTrue(_running(process.pid))
+        self.assertTrue(_running_in(process.pid))
+        process.kill()
+        deadline = time.monotonic() + 10
+        while _running(process.pid):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertFalse(_running_in(process.pid))
 
 
 if __name__ == "__main__":

@@ -279,7 +279,9 @@ def children():
                     fields = stat.read().rpartition(")")[2].split()
             except OSError:
                 continue
-            if len(fields) > 1 and fields[1] == me and fields[0] not in ("Z", "X"):
+            # Ended, unless its first thread ended while others run on.
+            ended = fields[0:1] in (["Z"], ["X"]) and fields[17:18] == ["1"]
+            if len(fields) > 1 and fields[1] == me and not ended:
                 found.append(int(entry))
     return found
 
