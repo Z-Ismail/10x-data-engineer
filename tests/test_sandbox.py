@@ -47,6 +47,7 @@ from tenx.sandbox import (
     SandboxError,
     Unisolated,
     default_sandbox,
+    kept,
     python_folders,
 )
 
@@ -319,8 +320,13 @@ class BubblewrapCommandTest(unittest.TestCase):
         # Inside the workspace is allowed.
         self.sandbox.command(["true"], self.mounts(files=((sign_in, self.project / "x"),)))
 
-    def test_unisolated_leaves_the_command_as_it_is(self):
-        self.assertEqual(Unisolated().command(["claude", "-p"], self.mounts()), ["claude", "-p"])
+    def test_unisolated_starts_the_command_through_the_keeper_on_linux(self):
+        with mock.patch.object(sys, "platform", "linux"):
+            command = Unisolated().command(["claude", "-p"], self.mounts())
+        self.assertEqual(command, kept(["claude", "-p"]))
+        with mock.patch.object(sys, "platform", "darwin"):
+            command = Unisolated().command(["claude", "-p"], self.mounts())
+        self.assertEqual(command, ["claude", "-p"])
 
 
 class RunnerMountsTest(unittest.TestCase):
