@@ -23,6 +23,16 @@ Notable changes to this project.
 
 ### Security
 
+- With `--unisolated`, killing a run left the agent, gate build or rule
+  count it had started running, and a process that left its session (a
+  double fork with `setsid()`) survived the end of the agent or build and
+  was not counted by the memory and process limits. On Linux each
+  unisolated command now starts through a small keeper, a child subreaper
+  that keeps every process the command starts below it, kills what the
+  command left when it ends, and kills everything when the run that started
+  it ends; a stopped agent, build or count is ended with its whole tree
+  before its process group. Sandboxed runs were not affected (bubblewrap's
+  PID namespace already did this) and are unchanged.
 - Comparisons and the review, diagnosis and fix measurements run three
   whole runs at once, and each run's agents, builds and counts had one
   build's whole limits, so together they could hold three times the

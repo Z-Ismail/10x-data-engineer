@@ -199,7 +199,10 @@ inside the build with "Resource temporarily unavailable" and the model
 fails. Every half second the gate also counts the threads of all the
 build's processes and stops a build past the limit; the `build` check
 fails with the reason. That look is the only guard when the gate runs as
-root (the kernel does not apply the limit to root) or with `--unisolated`.
+root (the kernel does not apply the limit to root) or with `--unisolated`;
+unisolated on Linux, a build starts through a keeper that keeps every
+process the build starts in the tree the gate counts, a process that left
+the build's session included, and kills what is left when the build ends.
 Graph runs use the default.
 
 Each build may write at most half the free space on its work folder's disk
@@ -983,9 +986,12 @@ charged to the budget: US$0.8980 (Claude Code's estimates, not a bill)
 The cross-source agent did not run again. The killed engineer call left no
 report, so it was charged its whole US$0.75 reservation; the second call
 cost US$0.0923. In the sandbox, killing the run also ends the agent it had
-started (bubblewrap's `--die-with-parent`). A run started with
-`--unisolated` and then killed leaves its agent running until the agent
-finishes, and that agent's cost is not known to the run.
+started (bubblewrap's `--die-with-parent`). On Linux a run started with
+`--unisolated` starts each agent through a keeper that ends it, and
+everything it started, within a moment of the run being killed (tested by
+killing the run: no process it started is left). Elsewhere a killed
+unisolated run leaves its agent running until the agent finishes, and that
+agent's cost is not known to the run.
 
 ### Architect
 

@@ -219,15 +219,131 @@ class Sandbox(Protocol):
         ...
 
 
+# Exit code of the keeper when the run that started it has already ended.
+KEEPER_REFUSED = 125
+# How long the keeper keeps killing what a command left, and how often it looks.
+KEEPER_END_SECONDS = 10.0
+KEEPER_LOOK_SECONDS = 0.05
+# Started in front of an unisolated command on Linux, where no sandbox ends
+# what the command starts: become a child subreaper, so that every process
+# the command starts stays below this one even when its own parent ends or
+# it leaves its session, then start the command and wait. When the command
+# ends, kill whatever it left (this process's children, a generation at a
+# time, each reaped here, so no number killed can belong to another
+# process), then end as the command did. When the run that started it ends
+# (its parent changes; a parent-death signal would follow the thread that
+# started it, not the run), kill everything and end. A SIGTERM or SIGHUP
+# sent to it is passed on to the command; a handled signal is reset when
+# the command starts, so the command keeps its own defaults.
+KEEPER = f"""\
+import ctypes, os, resource, signal, sys, time
+
+runner = int(sys.argv[1])
+if os.getppid() != runner:
+    sys.stderr.write("the run that started this command has already ended\\n")
+    sys.exit({KEEPER_REFUSED})
+ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+status = None
+child = 0
+passed = (signal.SIGTERM, signal.SIGHUP)
+
+
+def pass_on(kind, frame):
+    if status is None and child:
+        try:
+            os.kill(child, kind)
+        except OSError:
+            pass
+
+
+for kind in passed:
+    signal.signal(kind, pass_on)
+child = os.fork()
+if child == 0:
+    for kind in passed:
+        signal.signal(kind, signal.SIG_DFL)
+    try:
+        os.execvp(sys.argv[2], sys.argv[2:])
+    except OSError as error:
+        sys.stderr.write(f"{{sys.argv[2]}}: {{error.strerror}}\\n")
+    os._exit(127)
+
+
+def children():
+    me = str(os.getpid())
+    found = []
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                with open(f"/proc/{{entry}}/stat") as stat:
+                    fields = stat.read().rpartition(")")[2].split()
+            except OSError:
+                continue
+            # Ended, unless its first thread ended while others run on.
+            ended = fields[0:1] in (["Z"], ["X"]) and fields[17:18] == ["1"]
+            if len(fields) > 1 and fields[1] == me and not ended:
+                found.append(int(entry))
+    return found
+
+
+def end():
+    deadline = time.monotonic() + {KEEPER_END_SECONDS}
+    while time.monotonic() < deadline:
+        for pid in children():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return
+        time.sleep(0.01)
+
+
+while status is None:
+    pid, found = os.waitpid(-1, os.WNOHANG)
+    if pid == child:
+        status = found
+    elif pid == 0:
+        if os.getppid() != runner:
+            end()
+            os._exit(1)
+        time.sleep({KEEPER_LOOK_SECONDS})
+end()
+code = os.waitstatus_to_exitcode(status)
+if code < 0:
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if -code != signal.SIGKILL:
+        signal.signal(-code, signal.SIG_DFL)
+    os.kill(os.getpid(), -code)
+    code = 128 - code
+os._exit(code)
+"""
+
+
+def kept(command: list[str]) -> list[str]:
+    """``command`` started through the keeper, for this process to run."""
+    python = os.path.normpath(os.path.abspath(sys.executable))
+    return [python, "-I", "-c", KEEPER, str(os.getpid()), *command]
+
+
 @dataclass(frozen=True)
 class Unisolated:
-    """No sandbox: the command sees every file the user can. Only on request."""
+    """No sandbox: the command sees every file the user can. Only on request.
+
+    On Linux the command starts through the keeper, so that nothing it
+    starts outlives it or the run.
+    """
 
     name: str = "none"
     isolated: bool = False
 
     def command(self, command: list[str], mounts: Mounts) -> list[str]:
-        return list(command)
+        if not sys.platform.startswith("linux"):
+            return list(command)
+        return kept(list(command))
 
     def describe(self) -> str:
         return "none (--unisolated): the agents could read and change any file you can"

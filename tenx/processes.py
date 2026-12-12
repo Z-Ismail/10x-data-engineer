@@ -6,12 +6,14 @@ whole tree from ``/proc`` and add up the memory its processes hold, each
 counted for its share of the pages it shares with others, and how many
 processes and threads it runs, so that a caller can stop the tree when
 either passes a limit. They also count the files in a sandbox's folders
-held in memory, which no limit on a process counts.
+held in memory, which no limit on a process counts, and end a tree.
 """
 
 from __future__ import annotations
 
 import os
+import signal
+import time
 from pathlib import Path
 
 PROC = Path("/proc")
@@ -25,6 +27,9 @@ STATUS_FIELDS = ("RssAnon", "RssShmem", "VmSwap")
 # Where a process's number of threads is among its stat fields after the
 # command name (field 20 of proc_pid_stat(5), counting from 1 at its pid).
 STAT_THREADS = 17
+# How long ``end_tree`` keeps killing what it finds, and how often it looks.
+END_TREE_SECONDS = 2.0
+END_TREE_LOOK_SECONDS = 0.01
 
 
 def tree(root: int, proc: Path = PROC) -> set[int]:
@@ -114,6 +119,54 @@ def tree_look(root: int, proc: Path = PROC) -> tuple[int, int, set[int]]:
     found = _tree(root, _scan(proc))
     held = sum(memory(pid, proc) or 0 for pid in found)
     return held, sum(found.values()), set(found)
+
+
+def end_tree(root: int, limit: float = END_TREE_SECONDS, proc: Path = PROC) -> None:
+    """Kill every process in ``root``'s tree other than ``root``, until none is left.
+
+    For a run's first process that has not been reaped yet, before its
+    group is killed: a process that left the group is found through its
+    parents while ``root`` is alive, so it is killed before it can be
+    handed outside the tree. Processes that have ended but wait to be
+    reaped are left alone. Whatever a killed process had started is found
+    on the next look; after ``limit`` seconds what is left stays.
+    """
+    deadline = time.monotonic() + limit
+    while True:
+        found = [pid for pid in tree(root, proc) if pid != root and _running(pid, proc)]
+        if not found:
+            return
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(END_TREE_LOOK_SECONDS)
+
+
+def _running(pid: int, proc: Path = PROC) -> bool:
+    """Whether ``pid`` is there and has not ended (an ended one waits to be reaped)."""
+    fields = _stat(proc / str(pid) / "stat")
+    return fields is not None and alive(fields)
+
+
+def alive(fields: list[str]) -> bool:
+    """Whether the process whose stat ``fields`` (after its name) these are has not ended.
+
+    A process whose first thread has ended shows as ended while its other
+    threads still run and hold its files, so it counts as running until
+    it has one thread left.
+    """
+    if not fields:
+        return False
+    if fields[0] not in ("Z", "X"):
+        return True
+    try:
+        return int(fields[STAT_THREADS]) > 1
+    except (IndexError, ValueError):
+        return False
 
 
 def folder_files(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -> int:
