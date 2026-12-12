@@ -53,6 +53,10 @@ expect to reach a service's socket there. An agent starts through a launcher
 run with the runner's Python; on x86_64 and aarch64 it and everything it
 starts cannot open a Unix socket (stream socket pairs still work), and on
 Linux 6.12 and later it cannot connect to abstract sockets made outside it.
+Unisolated on Linux, an agent, a gate build and a rule count start through
+a keeper whose parent must be the process that built the command: a stand-in
+that looks for its runner with `getppid()` finds the keeper, and whatever a
+stand-in leaves running, in its session or not, is killed when it ends.
 
 The tests do not run the agents themselves: they replace the `claude`
 command with a stand-in that writes a known project, or gives a known answer
