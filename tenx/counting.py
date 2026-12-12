@@ -42,6 +42,7 @@ from tenx.gate import (
     spill_limit,
 )
 from tenx.ports import KeptRows
+from tenx.processes import end_tree
 from tenx.profile import relation
 from tenx.sandbox import Mounts, Sandbox, SandboxError, Unisolated, environment, python_folders
 
@@ -118,6 +119,7 @@ def _run(
     try:
         output, _ = process.communicate(job, timeout=timeout)
     except subprocess.TimeoutExpired:
+        end_tree(process.pid)
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:

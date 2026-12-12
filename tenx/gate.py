@@ -113,7 +113,7 @@ from pathlib import Path
 
 import duckdb
 
-from tenx.processes import folder_files, tree_look
+from tenx.processes import end_tree, folder_files, tree_look
 from tenx.profile import (
     ProfileError,
     discover,
@@ -1564,6 +1564,10 @@ def _build(
                         stop = f"the gate stopped the build: {over}"
                         break
         finally:
+            # A process that left the group is found through its parents
+            # only while the build's first process lives.
+            if process.returncode is None:
+                end_tree(process.pid)
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
