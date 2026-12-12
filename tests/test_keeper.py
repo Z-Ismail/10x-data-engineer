@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from tenx.processes import tree
-from tenx.sandbox import Mounts, Unisolated, kept
+from tenx.sandbox import KEEPER_REFUSED, Mounts, Unisolated, kept
 
 LINUX = sys.platform.startswith("linux")
 # Leaves a process that has left its session and lost its parent, writes
@@ -176,6 +176,105 @@ class KeeperTest(unittest.TestCase):
         while not self.mark.exists():
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)
+
+    def test_a_sigterm_to_the_group_ends_the_command_and_what_it_left(self):
+        process = subprocess.Popen(kept(self.escape(wait=600)), start_new_session=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.wait_for_mark()
+        os.killpg(process.pid, signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=20), -signal.SIGTERM)
+        self.assertTrue(gone(self.token))
+
+    def test_a_sigterm_to_the_keeper_alone_is_passed_on(self):
+        process = subprocess.Popen(kept(self.escape(wait=600)), start_new_session=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.wait_for_mark()
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=20), -signal.SIGTERM)
+        self.assertTrue(gone(self.token))
+
+    def test_a_command_that_ignores_sigterm_keeps_its_keeper(self):
+        ignore = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"
+        )
+        process = subprocess.Popen(
+            kept([sys.executable, "-c", ignore, self.token]), start_new_session=True
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        time.sleep(1)
+        os.killpg(process.pid, signal.SIGTERM)
+        time.sleep(1)
+        self.assertIsNone(process.poll())
+        # The keeper and its command.
+        self.assertEqual(len(running(self.token)), 2)
+
+    def test_the_command_keeps_the_default_signal_handling(self):
+        process = subprocess.Popen(
+            kept([sys.executable, "-c", "import time; time.sleep(600)", self.token])
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        time.sleep(1)
+        command = next(pid for pid in running(self.token) if pid != process.pid)
+        masks = dict(
+            line.split(":\t")
+            for line in Path(f"/proc/{command}/status").read_text().splitlines()
+            if line.startswith(("SigCgt", "SigIgn"))
+        )
+        for kind in (signal.SIGTERM, signal.SIGHUP):
+            bit = 1 << (kind - 1)
+            self.assertFalse(int(masks["SigCgt"], 16) & bit, kind)
+            self.assertFalse(int(masks["SigIgn"], 16) & bit, kind)
+        # The keeper itself catches both.
+        keeper = Path(f"/proc/{process.pid}/status").read_text()
+        caught = int(keeper.partition("SigCgt:\t")[2].split()[0], 16)
+        self.assertTrue(
+            caught & (1 << (signal.SIGTERM - 1)) and caught & (1 << (signal.SIGHUP - 1))
+        )
+
+    def test_status_and_streams_pass_through(self):
+        script = (
+            "import sys; print(sys.stdin.read().upper()); print('e', file=sys.stderr); sys.exit(3)"
+        )
+        result = subprocess.run(
+            kept([sys.executable, "-c", script]),
+            input="in",
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "IN\n", "e\n"))
+        self.assertEqual(subprocess.run(kept(["true"]), check=False, timeout=60).returncode, 0)
+
+    def test_a_command_ended_by_a_signal_ends_its_keeper_with_it(self):
+        result = subprocess.run(kept(["sh", "-c", "kill -KILL $$"]), check=False, timeout=60)
+        self.assertEqual(result.returncode, -signal.SIGKILL)
+        result = subprocess.run(kept(["sh", "-c", "kill -TERM $$"]), check=False, timeout=60)
+        self.assertEqual(result.returncode, -signal.SIGTERM)
+
+    def test_a_missing_program(self):
+        result = subprocess.run(
+            kept([f"no-such-program-{self.token}"]),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 127)
+        self.assertIn("No such file or directory", result.stderr)
+
+    def test_refused_when_its_run_has_already_ended(self):
+        command = kept([sys.executable, "-c", f"open({str(self.mark)!r}, 'w')"])
+        # Any number but this process's, which will be the keeper's parent.
+        command[4] = str(os.getpid() + 1)
+        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+        self.assertEqual(result.returncode, KEEPER_REFUSED)
+        self.assertIn("has already ended", result.stderr)
+        self.assertFalse(self.mark.exists())
 
     def test_a_deep_chain_that_left_its_sessions_is_ended(self):
         # Five generations, each in a session of its own, the first ending after 2 s.
