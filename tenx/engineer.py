@@ -74,6 +74,7 @@ from tenx.cross_source import NOTES_FILE, SCHEMA, NotesError, notes_from_report
 from tenx.cross_source import render as render_notes
 from tenx.diagnostics import SCHEMA as DIAGNOSIS_SCHEMA
 from tenx.gate import (
+    GIB,
     SANDBOX_OWN_TASKS,
     GateError,
     Result,
@@ -143,6 +144,13 @@ DEV_DATABASE = "dev.duckdb"
 SANDBOXED_AGENT_ENVIRONMENT = {"CLAUDE_CODE_TOOL_MEMORY_LIMIT": "none"}
 # Claude Code's sign-in file on Linux, in its config folder.
 SIGN_IN_FILE = ".credentials.json"
+# What each of an agent's processes may reserve, whatever its share of the
+# memory. Claude Code's runtime reserves most of the limit it is given as it
+# starts, and under many figures cannot then start its own threads (on Linux
+# with Claude Code 2.1.346, among others 1,152 MiB, 4 GiB / 3 and 4,128 to
+# 4,288 MiB); under 4 GiB it started every time. What all of an agent's
+# processes hold together is still held to its share by the runner's look.
+AGENT_PROCESS_MEMORY = 4 * GIB
 
 
 class EngineerError(Exception):
@@ -153,8 +161,8 @@ class EngineerError(Exception):
 class AgentLimits:
     """What one agent session and everything it starts may use.
 
-    ``memory`` bytes of private writable memory in each process, and of
-    memory held by all of them together; ``tasks`` processes and threads at
+    ``memory`` bytes of memory held by all of its processes together (each
+    process may reserve ``AGENT_PROCESS_MEMORY``); ``tasks`` processes and threads at
     once; ``disk`` bytes in any one file it writes, and written to its
     folders in all, or, if None, half the free space on its workspace's disk
     when it starts. By default the same as one of the gate's builds.
@@ -392,9 +400,10 @@ def run_agent(
 
     With a sandbox, the agent sees only what ``mounts`` allow; without one
     it runs unisolated. Either way it and everything it starts are held to
-    ``limits`` (``AgentLimits.default()`` if not given): each process to
-    the memory limit, each file to the disk limit, and, in a sandbox, all of
-    them to the task limit.
+    ``limits`` (``AgentLimits.default()`` if not given): all of them
+    together to the memory limit (each process may reserve
+    ``AGENT_PROCESS_MEMORY``), each file to the disk limit, and, in a
+    sandbox, all of them to the task limit.
 
     The agent's output goes to files rather than pipes. A command the agent
     started can outlive it and keep a pipe open, which would leave the runner
@@ -460,7 +469,7 @@ def _run(
     except SandboxError as error:
         raise EngineerError(str(error)) from error
     # Outside the sandbox, so every process in it inherits the limits.
-    started = limited(started, limits.memory, limits.disk)
+    started = limited(started, AGENT_PROCESS_MEMORY, limits.disk)
     # Where it can write and keep: unisolated it can write elsewhere too,
     # where only the cap on each file holds it.
     places = (project, mounts.workspace)
