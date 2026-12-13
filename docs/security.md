@@ -411,10 +411,15 @@ folder, and can without the filter; the build's process shows the filter
 in force.
 
 Every agent, and everything it starts, is held to the same limits on
-memory and processes as a gate build. Each process may use at most half
-the computer's memory as private memory, and never less than 4 GiB
-(`RLIMIT_DATA`, set before the sandbox starts, so everything in it
-inherits it). In the sandbox, where bubblewrap gives an ordinary user a
+memory and processes as a gate build, with one difference: each of its
+processes may reserve exactly 4 GiB of private memory (`RLIMIT_DATA`, set
+before the sandbox starts, so everything in it inherits it), whatever the
+agent's memory figure. Claude Code reserves most of the limit it is given
+as it starts, and under many figures it then cannot start its own threads
+and ends at once (on Linux with Claude Code 2.1.346, among others 1,152
+MiB, a third of 4 GiB and 4,128 to 4,288 MiB); under 4 GiB it started
+every time. What an agent's processes hold together is what its memory
+figure limits. In the sandbox, where bubblewrap gives an ordinary user a
 user namespace of its own, the agent's command starts through the same
 small launcher as a build's, which lowers `RLIMIT_NPROC` to 1,024
 processes and threads (eight per processor on larger computers), counted
@@ -425,9 +430,11 @@ more than the memory limit together, run more than the process limit, or
 make more than 100,000 files in the sandbox's folders in memory; the run
 says why (for example `stopped: its processes held more than 4 GiB of
 memory together`) and the agent's usage row says `stopped`. Claude Code
-sizes its own reservation of memory to the limit: it answered under
-limits down to 1 GiB. The tests run stand-in agents that take too much
-memory in several processes (one of them leaving its session), start too
+holds about 40 MiB answering a question, and a whole engineer session
+with its dbt builds held about 270 MiB. The tests check that each of an
+agent's processes may reserve 4 GiB and no more under a 1 GiB figure,
+unisolated and in the real sandbox, and run stand-in agents that take
+too much memory in several processes (one of them leaving its session), start too
 many processes or threads, and make too many files in `/tmp`, unisolated
 and in the real sandbox, and check that each is stopped with the reason
 and leaves nothing running, and that an ordinary user's agent is refused
@@ -455,12 +462,13 @@ limit reports as before.
 Scouts run up to four at a time, one per raw table. Those that run at
 once share one agent's limits equally, each figure divided by their
 number and rounded down, the disk read once before any starts: four
-scouts each get a quarter of the memory per process and together, of the
-processes and threads, and of the disk, so together they can never pass
-what one agent may use. On the smallest default (4 GiB) a scout still
-gets 1 GiB, under which Claude Code answered. The tests start four
-stand-in scouts for real, unisolated and in the real sandbox, check the
-limits each runs under, and check that a scout writing past its quarter
+scouts each get a quarter of the memory their processes may hold
+together, of the processes and threads, and of the disk, so together
+they can never pass what one agent may use; each process may reserve
+4 GiB, as any agent's. On the smallest default (4 GiB) a scout still gets
+1 GiB to hold. The tests start four stand-in scouts for real, unisolated
+and in the real sandbox, check the limits each runs under and the figure
+the runner holds each to, and check that a scout writing past its quarter
 is stopped while the same scout alone, under the whole limit, is not.
 
 The measurements (`python -m tenx.compare`, `tenx.review_rates`,
@@ -469,11 +477,13 @@ in one process. While they run, every default limit in that process (a
 build's memory per process and together, its processes and threads and
 its disk, which the agents and the contract's count take too) is divided
 by the number of runs at once, so together they never pass what one run
-may use. No more run at once than leave every agent 1 GiB of memory,
-counting the scouts of an arm that runs them; a larger `--parallel` is
-refused. The tests start stand-in agents through the agent runner in two
-runs at once, unisolated and in the real sandbox, and a real dbt build in
-each of two runs, and check that each runs under half the limits.
+may use; an agent's processes still each reserve 4 GiB, while what they
+hold together is divided. No more run at once than leave every agent
+1 GiB of memory to hold, counting the scouts of an arm that runs them; a
+larger `--parallel` is refused. The tests start stand-in agents through
+the agent runner in two runs at once, unisolated and in the real
+sandbox, and a real dbt build in each of two runs, and check that each
+runs under half the limits.
 
 What the sandbox does not cover yet:
 

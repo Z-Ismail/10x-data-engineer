@@ -191,7 +191,9 @@ can grow past it, and a build whose folder does is stopped), and what DuckDB
 writes past its share of the memory is capped at the same amount or less.
 A spec's rules are counted on the raw files under the same limits.
 Each agent, and everything it starts, has a gate build's limits on memory,
-processes and disk: no file it writes can grow past half the disk's free
+processes and disk (each of its processes may reserve 4 GiB, a figure
+Claude Code has started under every time, while what they hold together
+keeps the build's limit): no file it writes can grow past half the disk's free
 space when it starts, and an agent whose folders grow past that is stopped.
 Scouts that run at the same time share those limits equally, as do the
 runs a comparison runs at once.

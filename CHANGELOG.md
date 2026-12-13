@@ -6,6 +6,15 @@ Notable changes to this project.
 
 ### Fixed
 
+- Claude Code could not start under some memory limits the runner gave
+  agents: it reserves most of the limit as it starts and, under many
+  figures, then cannot start its own threads. Three comparison or rates
+  runs at once on a computer with the 4 GiB default gave each agent
+  1,365 MiB, and every agent ended with no report; scouts on a computer
+  with about 9 GiB of memory, or one agent on some computers with about
+  8 GiB, could fail the same way. Each of an agent's processes may now
+  reserve 4 GiB, whatever its share; what all of them hold together is
+  still held to its share.
 - On a short disk, a gate build whose query spilled too much could be
   stopped by the gate for writing past the build's disk limit before DuckDB
   refused the query, so the report named the build's size rather than the

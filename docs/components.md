@@ -435,7 +435,9 @@ files in its own folder and run `dbt`, and every other action is refused
 rather than asked about. It is pinned to the Sonnet model and stops after 60
 turns, US$0.75 of estimated usage or 30 minutes, whichever comes first (see
 [Spending policy](#spending-policy)). It and everything it starts are held
-to the same memory, process and disk limits as a gate build; an agent whose
+to the same memory, process and disk limits as a gate build, except that
+each of its processes may reserve 4 GiB of memory whatever its share, a
+figure Claude Code has started under every time; an agent whose
 processes pass one together, or whose folders grow past half the disk's
 free space, is stopped, its run says why (for example
 `stopped: it ran more than 1,024 processes and threads at once`) and its
@@ -631,8 +633,10 @@ companies), four times each: 128 runs, up to three at a time.
 Runs that run at the same time share one build's limits on memory,
 processes and disk, each figure divided by the number running
 (`tenx.gate.share_limits`), so together they never use more than one run
-may; inside a run, its scouts share the run's share. By default as many
-run at once as leave every agent at least 1 GiB of memory, at most three.
+may; inside a run, its scouts share the run's share. An agent's
+processes still each reserve 4 GiB; what they hold together is divided.
+By default as many run at once as leave every agent at least 1 GiB of
+memory to hold, at most three.
 An arm with scouts runs four of them on the demo's four tables, so where
 half the computer's memory (the build's limit, at least 4 GiB) is under
 8 GiB the comparison runs one run at a time, from 8 GiB two and from 12 GiB
