@@ -2,7 +2,8 @@
 
 Two runs at once each start a stand-in agent through the agent runner, or a
 real dbt build of the reference project, with no limits given: each must
-run under half of one build's limits.
+run under half of one build's limits (an agent's processes held to half
+the memory together, each process reserving 4 GiB, as any agent's).
 
 The sandboxed tests are skipped where bubblewrap cannot run, unless
 TENX_REQUIRE_SANDBOX is set, as it is in CI; then they fail instead.
@@ -68,9 +69,17 @@ class RealComparisonAgentsTest(unittest.TestCase):
 
     def test_each_agent_runs_under_half_the_limits(self):
         free = SimpleNamespace(free=96 * MIB)
+        looked = []
+        real_look = engineer.over_limits
+
+        def look(root, memory, tasks, folders):
+            looked.append(memory)
+            return real_look(root, memory, tasks, folders)
+
         with (
             mock.patch.object(engineer, "claude_sign_in", return_value=None),
             mock.patch.object(gate.shutil, "disk_usage", return_value=free),
+            mock.patch.object(engineer, "over_limits", side_effect=look),
         ):
             run_comparison(
                 self.datasets,
@@ -88,9 +97,12 @@ class RealComparisonAgentsTest(unittest.TestCase):
         for path in found:
             limits = json.loads(path.read_text(encoding="utf-8"))
             with self.subTest(run=str(path.parent)):
-                self.assertEqual(limits["RLIMIT_DATA"], [self.whole // 2] * 2)
+                self.assertEqual(limits["RLIMIT_DATA"], [4 * 2**30] * 2)
                 # Half of 96 MiB free is one build's disk; each run gets half of that.
                 self.assertEqual(limits["RLIMIT_FSIZE"], [24 * MIB] * 2)
+        # The agents each wait a second, so the runner looked at both.
+        self.assertGreaterEqual(len(looked), 2)
+        self.assertEqual(set(looked), {self.whole // 2})
 
 
 @needs_sandbox

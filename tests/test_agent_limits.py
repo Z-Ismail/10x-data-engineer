@@ -1,13 +1,15 @@
 """Tests for the limits an agent session starts under.
 
 Every agent starts through the gate's memory limiter, outside any sandbox,
-so it and everything it starts are each held to the memory limit; a
-sandboxed agent also starts through the task limiter inside the sandbox,
+so it and everything it starts may each reserve 4 GiB, whatever its
+memory figure, which holds what they hold together instead; a sandboxed
+agent also starts through the task limiter inside the sandbox,
 where the limit counts only the agent's own processes. The stand-in agent
 here prints, as its report, the limits it finds itself under.
 """
 
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -82,21 +84,21 @@ class LimitsTest(unittest.TestCase):
 
     def test_an_unisolated_agent_runs_under_the_memory_and_file_limits_only(self):
         agent, command = self.run_stand_in(Unisolated(), AgentLimits(3 * GIB, 100, 70 * MIB))
-        self.assertEqual(agent.report["data"], [3 * GIB, 3 * GIB])
+        self.assertEqual(agent.report["data"], [4 * GIB, 4 * GIB])
         self.assertEqual(agent.report["files"], [70 * MIB, 70 * MIB])
         self.assertEqual(
             command[:7],
-            [PYTHON, "-I", "-c", MEMORY_LIMITER, str(3 * GIB), str(70 * MIB), sys.executable],
+            [PYTHON, "-I", "-c", MEMORY_LIMITER, str(4 * GIB), str(70 * MIB), sys.executable],
         )
         self.assertNotIn(TASK_LIMITER, command)
 
     def test_a_sandboxed_agent_gets_the_task_limit_inside_the_sandbox(self):
         agent, command = self.run_stand_in(PassThrough(), AgentLimits(5 * GIB, 300, GIB))
-        self.assertEqual(agent.report["data"], [5 * GIB, 5 * GIB])
+        self.assertEqual(agent.report["data"], [4 * GIB, 4 * GIB])
         self.assertEqual(agent.report["files"], [GIB, GIB])
         # Memory and files outside, so the sandbox itself inherits them;
         # tasks inside.
-        self.assertEqual(command[:6], [PYTHON, "-I", "-c", MEMORY_LIMITER, str(5 * GIB), str(GIB)])
+        self.assertEqual(command[:6], [PYTHON, "-I", "-c", MEMORY_LIMITER, str(4 * GIB), str(GIB)])
         self.assertEqual(command[6], "env")
         self.assertEqual(
             command[7:12], [PYTHON, "-I", "-c", TASK_LIMITER, str(300 - SANDBOX_OWN_TASKS)]
@@ -106,7 +108,7 @@ class LimitsTest(unittest.TestCase):
     def test_without_limits_the_agent_gets_the_default(self):
         with mock.patch.object(engineer, "build_memory", return_value=6 * GIB):
             agent, _ = self.run_stand_in(Unisolated())
-        self.assertEqual(agent.report["data"], [6 * GIB, 6 * GIB])
+        self.assertEqual(agent.report["data"], [4 * GIB, 4 * GIB])
 
     def test_by_default_it_may_write_half_its_workspaces_free_disk(self):
         asked = []
@@ -144,6 +146,21 @@ class LimitsTest(unittest.TestCase):
             limits=AgentLimits(GIB, 100, MIB),
         )
         self.assertEqual((agent.report["error"], agent.report["size"]), (errno.EFBIG, MIB))
+
+
+# Reserves 3.5 GiB and then 4.5 GiB of private writable memory without
+# using it, and writes down which it got.
+RESERVES = """
+import errno, json, mmap
+def reserve(size):
+    try:
+        mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS).close()
+        return "reserved"
+    except OSError as error:
+        return errno.errorcode[error.errno]
+with open("reserved.json", "w") as out:
+    json.dump([reserve(7 * 2**29), reserve(9 * 2**29)], out)
+"""
 
 
 def reporting(code: str) -> str:
@@ -184,6 +201,14 @@ class WatchTest(unittest.TestCase):
 
     def assert_no_report_left(self):
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), [])
+
+    def test_each_process_may_reserve_4_gib_whatever_its_figure(self):
+        # A figure Claude Code cannot start under as its own limit; what is
+        # reserved and not used is not held, so the look leaves it alone.
+        agent, _ = self.agent(RESERVES, AgentLimits(GIB, 100))
+        self.assertEqual((agent.stopped, agent.report["subtype"]), ("", "success"))
+        reserved = json.loads((self.root / "reserved.json").read_text())
+        self.assertEqual(reserved, ["reserved", "ENOMEM"])
 
     def test_processes_holding_too_much_memory_together_are_stopped(self):
         # Four children of 80 MiB, each under the 200 MiB limit on a process.
@@ -284,7 +309,7 @@ class SandboxedLimitsTest(WatchTest):
             AgentLimits(3 * GIB, 200),
         )
         data, tasks = agent.report["limits"]
-        self.assertEqual(data, [3 * GIB, 3 * GIB])
+        self.assertEqual(data, [4 * GIB, 4 * GIB])
         inside = 200 - SANDBOX_OWN_TASKS
         # The kernel does not apply the task limit to root, which gets no namespace.
         self.assertEqual(tasks == [inside, inside], not ROOT)

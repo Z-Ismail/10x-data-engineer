@@ -1166,8 +1166,10 @@ def _start(
     return order
 
 
-# The least private memory an agent may be given: Claude Code answered under
-# a 1 GiB limit and failed under 256 MiB.
+# The least memory an agent's processes may be given to hold together:
+# Claude Code holds about 40 MiB answering, and a whole engineer session
+# with its dbt builds held about 270 MiB. What each process may reserve is
+# fixed apart from this (``tenx.engineer.AGENT_PROCESS_MEMORY``).
 SMALLEST_AGENT_MEMORY = GIB
 # How many runs run at the same time when not asked, if they fit.
 DEFAULT_PARALLEL = 3

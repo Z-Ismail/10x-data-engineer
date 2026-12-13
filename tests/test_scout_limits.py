@@ -2,7 +2,9 @@
 
 Up to four scouts run at once, one per raw table. Together they may use
 what one agent may: each is given an equal share of one agent's memory,
-processes and disk, the disk read once before any starts.
+processes and disk, the disk read once before any starts. The memory share
+is what a scout's processes may hold together; each process may reserve
+4 GiB, as any agent's.
 
 The sandboxed test is skipped where bubblewrap cannot run, unless
 TENX_REQUIRE_SANDBOX is set, as it is in CI; then it fails instead.
@@ -125,6 +127,13 @@ class RealScoutsTest(unittest.TestCase):
         self.claude = Path(tools.name).resolve() / "claude"
 
     def scouts(self, count: int, write: int = 0, wait: float = 0):
+        self.looked = []
+        real_look = engineer.over_limits
+
+        def look(root, memory, tasks, folders):
+            self.looked.append(memory)
+            return real_look(root, memory, tasks, folders)
+
         self.claude.write_text(
             STAND_IN.format(python=sys.executable, write=write, wait=wait), encoding="utf-8"
         )
@@ -137,6 +146,7 @@ class RealScoutsTest(unittest.TestCase):
             mock.patch.object(engineer, "build_memory", return_value=8 * GIB),
             mock.patch.object(engineer, "build_tasks", return_value=1024),
             mock.patch.object(engineer, "build_disk", return_value=48 * MIB),
+            mock.patch.object(engineer, "over_limits", side_effect=look),
         ):
             return run_scouts(
                 self.out,
@@ -155,13 +165,17 @@ class RealScoutsTest(unittest.TestCase):
         return json.loads(text)
 
     def test_each_of_four_runs_under_a_quarter(self):
-        outcomes = self.scouts(4)
+        # Each waits a second, so that the runner looks at all four.
+        outcomes = self.scouts(4, wait=1)
         for outcome in outcomes:
             with self.subTest(table=outcome.table):
                 self.assertEqual(outcome.agent.report["subtype"], "success")
                 limits = self.limits(outcome.table)
-                self.assertEqual(limits["RLIMIT_DATA"], [2 * GIB, 2 * GIB])
+                self.assertEqual(limits["RLIMIT_DATA"], [4 * GIB, 4 * GIB])
                 self.assertEqual(limits["RLIMIT_FSIZE"], [12 * MIB, 12 * MIB])
+        # What their processes hold together is held to a quarter.
+        self.assertGreaterEqual(len(self.looked), 4)
+        self.assertEqual(set(self.looked), {2 * GIB})
 
     def test_a_scout_writing_past_its_share_is_stopped_when_four_run(self):
         outcomes = self.scouts(4, write=20, wait=3)
