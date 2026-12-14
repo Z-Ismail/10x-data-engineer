@@ -95,7 +95,7 @@ from tenx.graph.build import ledger as run_ledger
 from tenx.graph.checkpoints import open_checkpoints
 from tenx.ledger import render as render_usage
 from tenx.policy import Budget, Policy, PolicyError
-from tenx.ports import PlatformError
+from tenx.ports import START_SECONDS, PlatformError
 from tenx.sandbox import Sandbox, SandboxError, default_sandbox
 
 EXIT = {"passed": 0, "failed": 1, "stopped": 3}
@@ -400,6 +400,15 @@ def summary(state: dict) -> str:
     lines = [f"status: {state['status']}"]
     if state.get("reason"):
         lines.append(f"reason: {state['reason']}")
+    sandbox = json.loads((out / USAGE_FILE).read_text(encoding="utf-8")).get("sandbox")
+    usage = run_ledger(state, ROLES, sandbox)
+    # Said before the gate's report, which would otherwise read as their work.
+    idle = [role.role for role in usage.roles if role.outcome == "did not start"]
+    if idle:
+        lines.append(
+            f"did not start: {', '.join(idle)} (each ended within {START_SECONDS:g} s "
+            "of being started, having written nothing)"
+        )
     attempts = state.get("attempts") or {}
     if request.workflow == "operate":
         copy = out / "project"
@@ -442,8 +451,7 @@ def summary(state: dict) -> str:
         ]
         if notes:
             text += f"\ndiagnosis: {notes[-1]}\n"
-    sandbox = json.loads((out / USAGE_FILE).read_text(encoding="utf-8")).get("sandbox")
-    text += "\n" + render_usage(run_ledger(state, ROLES, sandbox))
+    text += "\n" + render_usage(usage)
     text += f"\nsandbox: {sandbox}\n"
     return text
 
