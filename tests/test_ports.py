@@ -5,6 +5,7 @@ from tenx import engineer, ports
 from tenx.ports import (
     OVERLAP,
     PROFILE,
+    START_SECONDS,
     AgentBackend,
     AgentRun,
     BuildResult,
@@ -114,6 +115,51 @@ class SharedTypesTest(unittest.TestCase):
         self.assertEqual(AgentRun(None, None, timed_out_after=60).missing, "timed out")
         self.assertEqual(AgentRun(-9, None, stopped="its processes held more").missing, "stopped")
         self.assertEqual(AgentRun(1, None, message="boom").missing, "no report")
+
+    def test_an_agent_that_ended_at_once_having_written_nothing_did_not_start(self):
+        error = "error: Failed to start HTTP Client thread: EAGAIN"
+        agent = AgentRun(1, None, message=error, ran_for=0.29, wrote=False)
+        self.assertTrue(agent.did_not_start)
+        self.assertEqual(agent.missing, "did not start")
+        self.assertEqual(
+            agent.describe(),
+            "did not start: it ended after 0.29 s and wrote nothing "
+            "(exit 1: error: Failed to start HTTP Client thread: EAGAIN)",
+        )
+        self.assertEqual(
+            AgentRun(134, None, ran_for=0.04, wrote=False).describe(),
+            "did not start: it ended after 0.04 s and wrote nothing (exit 134)",
+        )
+
+    def test_only_an_agent_that_ended_on_its_own_at_once_with_nothing_did_not_start(self):
+        started = {"exit_code": 1, "report": None, "ran_for": 0.5, "wrote": False}
+        cases = {
+            # It wrote something, even what is not a report.
+            "wrote": ({"wrote": True}, "no report"),
+            # It ran for the whole limit, or longer.
+            "at the limit": ({"ran_for": START_SECONDS}, "no report"),
+            "after the limit": ({"ran_for": 30.0}, "no report"),
+            # The runner did not say how long it ran.
+            "time unknown": ({"ran_for": None}, "no report"),
+            # The runner ended it.
+            "timed out": ({"timed_out_after": 0.5}, "timed out"),
+            "stopped": ({"stopped": "it wrote more than 1 MiB to its folders"}, "stopped"),
+            "reported": ({"report": {"subtype": "success"}}, "no report"),
+        }
+        for name, (change, missing) in cases.items():
+            with self.subTest(name):
+                agent = AgentRun(**{**started, **change})
+                self.assertFalse(agent.did_not_start)
+                self.assertEqual(agent.missing, missing)
+                self.assertNotIn("did not start", agent.describe())
+        just_under = AgentRun(**{**started, "ran_for": START_SECONDS - 0.01})
+        self.assertTrue(just_under.did_not_start)
+
+    def test_the_usage_row_of_an_agent_that_did_not_start_says_so(self):
+        agent = AgentRun(1, None, ran_for=0.3, wrote=False)
+        row = engineer._role_usage(engineer.ENGINEER, agent)
+        self.assertEqual(row.outcome, "did not start")
+        self.assertIsNone(row.cost_usd)
 
     def test_the_usage_row_of_a_stopped_agent_says_stopped(self):
         agent = AgentRun(-9, None, stopped="its processes held more than 4 GiB of memory together")

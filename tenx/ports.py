@@ -114,6 +114,12 @@ def _duration(seconds: float) -> str:
     return f"{seconds:g} seconds"
 
 
+# An agent that ends this soon after it was started, having written nothing,
+# did not start: Claude Code that cannot start ends within half a second,
+# and one that can, even when it then fails, writes its report first.
+START_SECONDS = 2.0
+
+
 @dataclass(frozen=True)
 class AgentRun:
     """How one agent session ended, and what it reported."""
@@ -124,21 +130,44 @@ class AgentRun:
     message: str = ""
     # Why the runner stopped the session at one of its limits, if it did.
     stopped: str = ""
+    # How long it ran, in seconds, and whether it wrote anything as its
+    # report, when the runner knows.
+    ran_for: float | None = None
+    wrote: bool = True
+
+    @property
+    def did_not_start(self) -> bool:
+        """True if it ended on its own at once, having written nothing."""
+        return (
+            self.report is None
+            and self.timed_out_after is None
+            and not self.stopped
+            and not self.wrote
+            and self.ran_for is not None
+            and self.ran_for < START_SECONDS
+        )
 
     @property
     def missing(self) -> str:
         """The outcome to record when the session left no report."""
         if self.timed_out_after is not None:
             return "timed out"
-        return "stopped" if self.stopped else "no report"
+        if self.stopped:
+            return "stopped"
+        return "did not start" if self.did_not_start else "no report"
 
     def describe(self) -> str:
         if self.timed_out_after is not None:
             return f"stopped: did not finish within {_duration(self.timed_out_after)}"
         if self.stopped:
             return f"stopped: {self.stopped}"
+        reason = f": {self.message}" if self.message else ""
+        if self.did_not_start:
+            return (
+                f"did not start: it ended after {self.ran_for:.2f} s and wrote nothing "
+                f"(exit {self.exit_code}{reason})"
+            )
         if self.report is None:
-            reason = f": {self.message}" if self.message else ""
             return f"exited {self.exit_code} without a report{reason}"
         outcome = self.report.get("subtype") or "unknown"
         turns = self.report.get("num_turns")
