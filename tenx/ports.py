@@ -131,8 +131,9 @@ class AgentRun:
     # Why the runner stopped the session at one of its limits, if it did.
     stopped: str = ""
     # How long it ran, in seconds, and whether it wrote anything as its
-    # report, when the runner knows.
-    ran_for: float | None = None
+    # report, when the runner knows. Two runs that ended alike are equal
+    # however long each took.
+    ran_for: float | None = field(default=None, compare=False)
     wrote: bool = True
 
     @property

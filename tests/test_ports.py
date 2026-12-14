@@ -155,6 +155,10 @@ class SharedTypesTest(unittest.TestCase):
         just_under = AgentRun(**{**started, "ran_for": START_SECONDS - 0.01})
         self.assertTrue(just_under.did_not_start)
 
+    def test_runs_that_ended_alike_are_equal_however_long_each_took(self):
+        self.assertEqual(AgentRun(0, {}, ran_for=0.1144), AgentRun(0, {}, ran_for=0.1143))
+        self.assertNotEqual(AgentRun(1, None, wrote=False), AgentRun(1, None, wrote=True))
+
     def test_the_usage_row_of_an_agent_that_did_not_start_says_so(self):
         agent = AgentRun(1, None, ran_for=0.3, wrote=False)
         row = engineer._role_usage(engineer.ENGINEER, agent)
