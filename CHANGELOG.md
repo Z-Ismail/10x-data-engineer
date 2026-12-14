@@ -6,6 +6,13 @@ Notable changes to this project.
 
 ### Fixed
 
+- An agent that could not start was recorded only as `no report`, with
+  the last line of Claude Code's error output, which was a note blaming
+  the process limit or a line of the runtime's crash banner. An agent
+  that ends on its own within 2 seconds of being started, having written
+  nothing, is now recorded as `did not start`; its description says how
+  long it ran and keeps the line that names the error, and a graph run's
+  summary names the agents that did not start before the gate's report.
 - Claude Code could not start under some memory limits the runner gave
   agents: it reserves most of the limit as it starts and, under many
   figures, then cannot start its own threads. Three comparison or rates
