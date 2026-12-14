@@ -76,7 +76,8 @@ UNISOLATED = Unisolated()
 # Started as a scout, it records to STUB_RECORD with ".scout." and its folder's
 # name added, waits a second so that scouts started together overlap, and
 # answers with its table's entry in STUB_SCOUT_ANSWERS: no answer if there is
-# none, and no report at all if the entry is "crash".
+# none, and a report cut short (a session that ended without one) if the entry
+# is "crash".
 STUB = """
 import json, os, shutil, sys, time
 from pathlib import Path
@@ -96,6 +97,7 @@ if agent == "tenx:scout":
     }))
     answer = json.loads(os.environ.get("STUB_SCOUT_ANSWERS") or "{}").get(here.name)
     if answer == "crash":
+        print("{")
         sys.exit(1)
     report = {
         "type": "result", "subtype": "success", "is_error": False, "num_turns": 5,
@@ -116,6 +118,7 @@ if agent == "tenx:cross-source":
         "files": sorted(str(path.relative_to(here)) for path in here.rglob("*")),
     }))
     if os.environ.get("STUB_PASS_MODE") == "crash":
+        print("{")
         sys.exit(1)
     report = {
         "type": "result", "subtype": "success", "is_error": False, "num_turns": 9,
@@ -139,6 +142,7 @@ if os.environ.get("STUB_MODELS"):
     shutil.copytree(os.environ["STUB_MODELS"], here / "models", dirs_exist_ok=True)
 mode = os.environ.get("STUB_MODE", "success")
 if mode == "crash":
+    print("{")
     print("Error: not signed in", file=sys.stderr)
     sys.exit(1)
 if mode == "hang":

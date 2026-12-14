@@ -80,6 +80,7 @@ else:
         (here / "HANGING").write_text("waiting to be killed")
         time.sleep(30)
     if os.environ["STAND_IN_ENGINEER"] == "crash":
+        print("{")
         print("Error: not signed in", file=sys.stderr)
         sys.exit(1)
     shutil.copytree(os.environ["STAND_IN_MODELS"], here / "models", dirs_exist_ok=True)
