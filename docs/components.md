@@ -441,7 +441,17 @@ figure Claude Code has started under every time; an agent whose
 processes pass one together, or whose folders grow past half the disk's
 free space, is stopped, its run says why (for example
 `stopped: it ran more than 1,024 processes and threads at once`) and its
-usage row says `stopped`. Every agent role is run this way.
+usage row says `stopped`. An agent that ends on its own within 2 seconds
+of being started, having written nothing, did not start: Claude Code ends
+that way when it cannot start (for example under a memory limit its
+runtime cannot work in), while one that starts and then fails, even for
+want of a sign-in, writes its report first. The run says so, keeping the
+line of Claude Code's error output that names the error rather than the
+note or crash banner after it (for example `did not start: it ended after
+0.22 s and wrote nothing (exit 1: error: Failed to start HTTP Client
+thread: EAGAIN)`), its usage row says `did not start`, and a graph run's
+summary names it before the gate's report. Every agent role is run this
+way.
 
 An earlier run of the engineer alone, before the cross-source agent ran by
 default:
@@ -729,7 +739,7 @@ agent, in the order they ran.
 
 | Column | Meaning |
 | --- | --- |
-| `outcome` | How the session ended, as Claude Code reports it: `success`, or an error such as `error_max_turns` or `error_max_budget_usd`. `timed out` or `no report` when the session printed nothing. The `run` row shows the gate verdict instead |
+| `outcome` | How the session ended, as Claude Code reports it: `success`, or an error such as `error_max_turns` or `error_max_budget_usd`. `timed out` or `stopped` when the runner ended it, `did not start` when it ended at once having written nothing, `no report` when it printed no report otherwise. The `run` row shows the gate verdict instead |
 | `turns` | Turns the agent took |
 | `refused` | Tool calls refused because the agent is not allowed to make them |
 | `time` | How long the session ran; the gate's own time is not included |

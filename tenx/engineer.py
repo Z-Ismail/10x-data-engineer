@@ -477,6 +477,7 @@ def _run(
         places += mounts.writable
     before = written_in(places) or 0
     with partial.open("w", encoding="utf-8") as out, errors.open("w", encoding="utf-8") as err:
+        began = time.monotonic()
         try:
             process = subprocess.Popen(
                 started,
@@ -497,6 +498,7 @@ def _run(
         folders = sandbox.memory_folders() if isinstance(sandbox, Bubblewrap) else ()
         try:
             stopped = _watch(process, timeout, limits, folders, places, before)
+            ran_for = time.monotonic() - began
         except subprocess.TimeoutExpired:
             _stop_group(process, STOP_GRACE_SECONDS)
             partial.unlink(missing_ok=True)
@@ -527,8 +529,26 @@ def _run(
         report = None
     if not isinstance(report, dict):
         report = None
-    lines = stderr.strip().splitlines()
-    return AgentRun(process.returncode, report, message=lines[-1] if lines else "")
+    return AgentRun(
+        process.returncode,
+        report,
+        message=error_line(stderr),
+        ran_for=ran_for,
+        wrote=bool(stdout.strip()),
+    )
+
+
+def error_line(stderr: str) -> str:
+    """The line of an agent's error output that says what went wrong.
+
+    The last line that names an error or a panic, since Claude Code and its
+    runtime follow one with a note or a crash banner; else the last line.
+    """
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    for line in reversed(lines):
+        if line.lower().startswith(("error", "panic")):
+            return line
+    return lines[-1] if lines else ""
 
 
 def _watch(

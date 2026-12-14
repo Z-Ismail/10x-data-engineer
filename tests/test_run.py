@@ -57,6 +57,15 @@ if "tenx:engineer" in sys.argv and os.environ.get("STUB_FIRST_MODELS"):
 """
 CROSSWALK = "intermediate/int_customers_matched_to_accounts.sql"
 
+# Started as an agent STUB_NO_START names, the stand-in ends at once having
+# written nothing, as Claude Code does when it cannot start.
+NO_START = """
+import os, sys
+if any(f"tenx:{name}" in sys.argv for name in os.environ.get("STUB_NO_START", "").split()):
+    sys.stderr.write("error: Failed to start HTTP Client thread: EAGAIN\\nnote: limit\\n")
+    sys.exit(1)
+"""
+
 # Started as the architect, the stand-in answers with the hand-written demo
 # contract, whose rules the run then counts on the raw files.
 ARCHITECT = """
@@ -149,7 +158,7 @@ class CommandLineTest(unittest.TestCase):
         bin_dir.mkdir()
         claude = bin_dir / "claude"
         claude.write_text(
-            f"#!{sys.executable}\n{KILL_ONCE}\n{ARCHITECT}\n{REVIEWER}\n{DIAGNOSTICS}\n"
+            f"#!{sys.executable}\n{NO_START}\n{KILL_ONCE}\n{ARCHITECT}\n{REVIEWER}\n{DIAGNOSTICS}\n"
             f"{FIRST_MODELS}\n{STUB}",
             encoding="utf-8",
         )
@@ -178,6 +187,7 @@ class CommandLineTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.out = self.root / "run"
         self.record = self.root / "record.json"
+        self.no_start = ""
 
     def tenx(self, *args: str, kill: bool = False) -> subprocess.CompletedProcess:
         environment = {
@@ -188,6 +198,7 @@ class CommandLineTest(unittest.TestCase):
             "STUB_KILL_ONCE": str(self.root / "killed") if kill else "",
             "STUB_FIRST_MODELS": self.first_models,
             "STUB_CONTRACT": str(CONTRACT),
+            "STUB_NO_START": self.no_start,
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
         }
         return subprocess.run(
@@ -223,6 +234,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("gate: PASS (24 passed, 0 failed, 0 not run)", done.stdout)
         self.assertIn("cross-source  success", done.stdout)
         self.assertIn("run           gate PASS", done.stdout)
+        self.assertNotIn("did not start", done.stdout)
         seen = json.loads(self.record.read_text())
         self.assertIn("JOINS.md", seen["files"])
         self.assertEqual(Path(seen["cwd"]), self.out / "engineer" / "attempt-1" / "work")
@@ -241,6 +253,31 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertTrue(again.stdout.startswith("status: passed\n"))
         self.assertFalse((self.out / "engineer" / "attempt-2").exists())
+
+    def test_agents_that_did_not_start_are_named_before_the_gate_report(self):
+        self.no_start = "engineer"
+        done = self.start(False, "--repairs", "1")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertTrue(
+            done.stdout.startswith(
+                "status: failed\n"
+                "reason: the repairs allowed (1) were made\n"
+                "did not start: engineer, engineer repair 1 (each ended within 2 s of being "
+                "started, having written nothing)\n"
+            ),
+            done.stdout,
+        )
+        self.assertRegex(done.stdout, r"\ncross-source +success ")
+        self.assertRegex(done.stdout, r"\nengineer repair 1 +did not start ")
+        usage = json.loads((self.out / "usage.json").read_text())
+        self.assertEqual(
+            [(role["role"], role["outcome"]) for role in usage["roles"]],
+            [
+                ("cross-source", "success"),
+                ("engineer", "did not start"),
+                ("engineer repair 1", "did not start"),
+            ],
+        )
 
     def test_a_run_repaired_after_the_gate_fails(self):
         self.first_models = str(self.whole_address)
