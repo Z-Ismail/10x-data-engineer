@@ -208,6 +208,26 @@ class ReportTest(Folder):
         )
         self.assertEqual(summary.to_dict()["did_not_start"], {"a/repair/1": ["engineer repair 1"]})
 
+    def test_reports_with_nothing_counted_still_say_why(self):
+        write_plan(self.out, ["a"], PAIRED_ARMS, 1, 0, mode=PAIRED)
+        leave(self.out, Trial("a", "default", 1), "FAIL", ("engineer", DNS))
+        self.assertTrue(
+            render_paired(summarise_paired(self.out)).endswith(
+                "no pairs to compare yet\n\npairs without both gate verdicts, not counted:\n"
+                "  a/1 (did not start: default engineer)\n"
+            )
+        )
+        repairs = self.out / "repairs"
+        repairs.mkdir()
+        write_plan(repairs, ["a"], [REPAIR_ARM], 1, 0, mode=REPAIRS)
+        leave(repairs, Trial("a", REPAIR_ARM, 1), "FAIL", ("engineer", DNS))
+        self.assertTrue(
+            render_repairs(summarise_repairs(repairs)).endswith(
+                "no runs to compare yet\n\nruns without a gate verdict, not counted:\n"
+                "  a/repair/1 (did not start: engineer)\n"
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

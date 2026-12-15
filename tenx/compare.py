@@ -381,10 +381,19 @@ def _idle(out: Path, trials: Sequence[Trial]) -> dict[str, tuple[str, ...]]:
     return {name: roles for name, roles in found.items() if roles}
 
 
-def _left_out(name: str, idle: dict[str, tuple[str, ...]]) -> str:
-    """A line of a report's list of runs not counted, saying when agents did not start."""
-    roles = idle.get(name)
-    return f"  {name} ({DID_NOT_START}: {', '.join(roles)})" if roles else f"  {name}"
+def _left_out(heading: str, names: Sequence[str], idle: dict[str, tuple[str, ...]]) -> list[str]:
+    """A report's list of runs or pairs not counted, saying when agents did not start."""
+    if not names:
+        return []
+    lines = []
+    for name in names:
+        roles = idle.get(name)
+        lines.append(f"  {name} ({DID_NOT_START}: {', '.join(roles)})" if roles else f"  {name}")
+    return ["", heading, *lines]
+
+
+PAIRS_LEFT_OUT = "pairs without both gate verdicts, not counted:"
+RUNS_LEFT_OUT = "runs without a gate verdict, not counted:"
 
 
 def _ledger(out: Path, trial: Trial) -> tuple[str, list] | None:
@@ -677,9 +686,11 @@ def render(summary: Summary) -> str:
     lines += _table(["dataset", *names], rows, left=1)
     if summary.agreements:
         lines += ["", *_agreement_lines(summary.agreements)]
-    if summary.without_verdict:
-        lines += ["", "runs with no gate verdict, not counted:"]
-        lines += [_left_out(t.folder, summary.not_started) for t in summary.without_verdict]
+    lines += _left_out(
+        "runs with no gate verdict, not counted:",
+        [trial.folder for trial in summary.without_verdict],
+        summary.not_started,
+    )
     lines += ["", "cost is Claude Code's own estimate, not a bill"]
     return "\n".join(lines) + "\n"
 
@@ -869,7 +880,9 @@ def render_paired(summary: PairedSummary) -> str:
         "",
     ]
     if not pairs.n:
-        return "\n".join(lines + ["no pairs to compare yet"]) + "\n"
+        lines.append("no pairs to compare yet")
+        lines += _left_out(PAIRS_LEFT_OUT, summary.left_out, summary.not_started)
+        return "\n".join(lines) + "\n"
     rows = [
         ["both pass", str(pairs.both)],
         ["only default passes", str(pairs.first_only)],
@@ -912,9 +925,7 @@ def render_paired(summary: PairedSummary) -> str:
         for name, p in summary.by_dataset.items()
     ]
     lines += _table(["dataset", "both", "default", "graph", "neither"], rows, left=1)
-    if summary.left_out:
-        lines += ["", "pairs without both gate verdicts, not counted:"]
-        lines += [_left_out(name, summary.not_started) for name in summary.left_out]
+    lines += _left_out(PAIRS_LEFT_OUT, summary.left_out, summary.not_started)
     lines += ["", "cost is Claude Code's own estimate, not a bill"]
     return "\n".join(lines) + "\n"
 
@@ -1049,7 +1060,9 @@ def render_repairs(summary: RepairSummary) -> str:
         "",
     ]
     if not pairs.n:
-        return "\n".join(lines + ["no runs to compare yet"]) + "\n"
+        lines.append("no runs to compare yet")
+        lines += _left_out(RUNS_LEFT_OUT, summary.left_out, summary.not_started)
+        return "\n".join(lines) + "\n"
     rows = [
         ["passed first time", str(pairs.both)],
         ["repaired", str(pairs.first_only)],
@@ -1095,9 +1108,7 @@ def render_repairs(summary: RepairSummary) -> str:
         for name, p in summary.by_dataset.items()
     ]
     lines += _table(["dataset", "first time", "repaired", "failed"], rows, left=1)
-    if summary.left_out:
-        lines += ["", "runs without a gate verdict, not counted:"]
-        lines += [_left_out(name, summary.not_started) for name in summary.left_out]
+    lines += _left_out(RUNS_LEFT_OUT, summary.left_out, summary.not_started)
     lines += ["", "cost is Claude Code's own estimate, not a bill"]
     return "\n".join(lines) + "\n"
 
