@@ -95,7 +95,7 @@ from tenx.graph.build import ledger as run_ledger
 from tenx.graph.checkpoints import open_checkpoints
 from tenx.ledger import render as render_usage
 from tenx.policy import Budget, Policy, PolicyError
-from tenx.ports import START_SECONDS, PlatformError
+from tenx.ports import DID_NOT_START, START_SECONDS, PlatformError
 from tenx.sandbox import Sandbox, SandboxError, default_sandbox
 
 EXIT = {"passed": 0, "failed": 1, "stopped": 3}
@@ -403,7 +403,7 @@ def summary(state: dict) -> str:
     sandbox = json.loads((out / USAGE_FILE).read_text(encoding="utf-8")).get("sandbox")
     usage = run_ledger(state, ROLES, sandbox)
     # Said before the gate's report, which would otherwise read as their work.
-    idle = [role.role for role in usage.roles if role.outcome == "did not start"]
+    idle = [role.role for role in usage.roles if role.outcome == DID_NOT_START]
     if idle:
         lines.append(
             f"did not start: {', '.join(idle)} (each ended within {START_SECONDS:g} s "

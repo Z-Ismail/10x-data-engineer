@@ -30,7 +30,7 @@ from pathlib import Path
 
 from tenx import artefacts, parity
 from tenx.compare import PARALLEL_HELP, CostNotApproved, at_once
-from tenx.diagnosis_rates import ANSWERS_FILE, RatesError, read_answers, score
+from tenx.diagnosis_rates import ANSWERS_FILE, RatesError, check_started, read_answers, score
 from tenx.diagnostics import ANSWER_FILE
 from tenx.domain import CostRecord, ValidationResult
 from tenx.engineer import DIAGNOSTICS, ENGINEER
@@ -269,6 +269,7 @@ def fix_project(
         raise RatesError(f"the arm must be {WITH!r} or {WITHOUT!r}, not {arm!r}")
     out = Path(folder) / "run"
     state = runner(Path(project), Path(raw), Path(goal), Path(declaration), out, arm == WITHOUT)
+    check_started(state)
     checked = [ValidationResult.load(item) for item in state.get("validations") or []]
     record = {"arm": arm, "first": None, "failing": [], "last": None, "fix_made": False}
     record.update({"fixed": False, "answer": None, "problem": ""})

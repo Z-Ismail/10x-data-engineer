@@ -6,6 +6,15 @@ Notable changes to this project.
 
 ### Fixed
 
+- Measurements counted a run whose agents could not start as a failure of
+  the arm or agent being measured, so a fault of the computer could move a
+  comparison's verdict or a reviewer's, diagnosis or fix rate. A run in
+  which any agent did not start now has no verdict in every comparison
+  (`run`, `paired`, `repairs`, `architect`) and no record in the reviewer,
+  diagnosis and fix measurements: it is left out, named in the report with
+  the agents that did not start, and run again on the next start. The
+  paired and repair reports also list the runs not counted when none are
+  counted yet.
 - An agent that could not start was recorded only as `no report`, with
   the last line of Claude Code's error output, which was a note blaming
   the process limit or a line of the runtime's crash banner. An agent

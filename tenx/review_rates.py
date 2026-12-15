@@ -39,6 +39,7 @@ from tenx.ledger import role_usage
 from tenx.policy import Policy
 from tenx.ports import (
     AgentBackend,
+    AgentDidNotStart,
     CheckResult,
     Mounts,
     PlatformError,
@@ -325,6 +326,9 @@ def review_project(
         kit.sandbox,
         kit.mounts(work.resolve()),
     )
+    if agent.did_not_start:
+        # No record, so the next start reviews it again.
+        raise AgentDidNotStart(f"the reviewer {agent.describe()}")
     usage = role_usage(kit.role.name, agent.report, agent.missing)
     record["cost_usd"] = usage.cost_usd if usage.cost_known else None
     prefix = f"{packets.PROJECT_DIR}/"
