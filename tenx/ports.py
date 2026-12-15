@@ -118,6 +118,8 @@ def _duration(seconds: float) -> str:
 # did not start: Claude Code that cannot start ends within half a second,
 # and one that can, even when it then fails, writes its report first.
 START_SECONDS = 2.0
+# The outcome recorded for such an agent.
+DID_NOT_START = "did not start"
 
 
 @dataclass(frozen=True)
@@ -155,7 +157,7 @@ class AgentRun:
             return "timed out"
         if self.stopped:
             return "stopped"
-        return "did not start" if self.did_not_start else "no report"
+        return DID_NOT_START if self.did_not_start else "no report"
 
     def describe(self) -> str:
         if self.timed_out_after is not None:

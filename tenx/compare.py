@@ -85,6 +85,7 @@ from tenx.engineer import PARALLEL_SCOUTS, EngineerError
 from tenx.engineer import run as engineer_run
 from tenx.gate import GIB, GateError, build_memory, load_declaration, share_limits
 from tenx.policy import CROSS_SOURCE, ENGINEER, SCOUT, Policy
+from tenx.ports import DID_NOT_START
 from tenx.profile import discover
 
 # Each arm and how the engineer is run in it: (scouts, cross_source).
@@ -351,18 +352,45 @@ def _cost(role) -> float | None:
     return cost if role.get("cost_known") is True else None
 
 
-def _ledger(out: Path, trial: Trial) -> tuple[str, list] | None:
-    """The run's gate verdict and role rows from its usage.json, if it has a verdict."""
+def _read_ledger(out: Path, trial: Trial) -> dict:
     path = Path(out) / RUNS_DIR / trial.folder / USAGE_FILE
     try:
         ledger = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    gate = ledger.get("gate") if isinstance(ledger, dict) else None
+        return {}
+    return ledger if isinstance(ledger, dict) else {}
+
+
+def _not_started(roles: list) -> tuple[str, ...]:
+    return tuple(
+        str(role.get("role"))
+        for role in roles
+        if isinstance(role, dict) and role.get("outcome") == DID_NOT_START
+    )
+
+
+def not_started(out: Path, trial: Trial) -> tuple[str, ...]:
+    """The roles of the run whose agents did not start, by its usage.json."""
+    roles = _read_ledger(out, trial).get("roles")
+    return _not_started(roles) if isinstance(roles, list) else ()
+
+
+def _ledger(out: Path, trial: Trial) -> tuple[str, list] | None:
+    """The run's gate verdict and role rows from its usage.json, if it has a verdict.
+
+    A run in which any agent did not start has none: its verdict says
+    nothing of the arm, only that the computer could not start an agent,
+    so it is left out and run again, as a run cut off part way is.
+    """
+    ledger = _read_ledger(out, trial)
+    gate = ledger.get("gate")
     if gate not in ("PASS", "FAIL"):
         return None
     roles = ledger.get("roles")
-    return gate, roles if isinstance(roles, list) else []
+    roles = roles if isinstance(roles, list) else []
+    if _not_started(roles):
+        return None
+    return gate, roles
 
 
 def _spend(roles: list) -> float | None:
