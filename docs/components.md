@@ -664,6 +664,18 @@ before the first run. If the comparison stops part way, running the same
 command again keeps every run that has a gate verdict and repeats the
 others.
 
+A run in which any agent [did not start](#engineer-agent) has no gate
+verdict, whatever the gate made of the little it found: it says only that
+the computer could not start an agent, not how well the arm works. It is
+left out of every count, the report names it with the agents that did not
+start, and the next start of the comparison runs it again. The paired,
+repair and Architect comparisons treat such runs the same way:
+
+```
+runs with no gate verdict, not counted:
+  s42-200/both/3 (did not start: scout crm.accounts, engineer)
+```
+
 A pass rate from 32 runs is uncertain, so the report gives each arm's rate
 with a 95% interval, and the chance that its true rate is higher than the
 engineer alone's. Both come from a Beta distribution over the rate, worked
@@ -1540,7 +1552,10 @@ rate's lower limit is above 25%, and otherwise **unclear**. The reviews
 are priced before any starts (US$0.08 each, typical); above US$5 it stops
 unless given `--approve-cost`. A second start carries on where the first
 stopped; `python -m tenx.review_rates report runs/review-rates` prints the
-report again.
+report again. A review whose reviewer did not start is not scored: it is
+reported as an error, left out of the report and done again on the next
+start. The diagnosis and fix measurements below do the same with a run in
+which any agent did not start.
 
 The report of the run on 2026-11-12 (Claude Code's estimates, not a bill;
 one line per review follows it):

@@ -83,6 +83,14 @@ class PlatformError(Exception):
     """
 
 
+class AgentDidNotStart(PlatformError):
+    """An agent ended at once, having written nothing, so nothing came of it.
+
+    A measurement keeps no result for such a call: it says only that the
+    computer could not start the agent, not how well the agent works.
+    """
+
+
 def require(port: object, capability: str) -> None:
     """Refuse, with the reason, unless ``port`` declares ``capability``."""
     if capability not in port.capabilities():
@@ -118,6 +126,8 @@ def _duration(seconds: float) -> str:
 # did not start: Claude Code that cannot start ends within half a second,
 # and one that can, even when it then fails, writes its report first.
 START_SECONDS = 2.0
+# The outcome recorded for such an agent.
+DID_NOT_START = "did not start"
 
 
 @dataclass(frozen=True)
@@ -155,7 +165,7 @@ class AgentRun:
             return "timed out"
         if self.stopped:
             return "stopped"
-        return "did not start" if self.did_not_start else "no report"
+        return DID_NOT_START if self.did_not_start else "no report"
 
     def describe(self) -> str:
         if self.timed_out_after is not None:
