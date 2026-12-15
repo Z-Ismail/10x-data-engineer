@@ -33,7 +33,7 @@ from tenx.domain import AgentFinding, CostRecord, ValidationResult
 from tenx.engineer import DIAGNOSTICS
 from tenx.gate import share_limits
 from tenx.policy import Policy
-from tenx.ports import Sandbox
+from tenx.ports import DID_NOT_START, AgentDidNotStart, Sandbox
 from tenx.sandbox import SandboxError, Unisolated, default_sandbox
 
 DIAGNOSTICS_STEP = "diagnostics"
@@ -49,6 +49,7 @@ __all__ = [
     "Diagnosis",
     "RatesError",
     "Summary",
+    "check_started",
     "claude_runner",
     "diagnose_project",
     "listed",
@@ -287,6 +288,7 @@ def diagnose_project(
     """
     out = Path(folder) / "run"
     state = runner(Path(project), Path(raw), Path(goal), Path(declaration), out)
+    check_started(state)
     record = {"gate": None, "failing": [], "answer": None, "called": False}
     record.update({"cost_usd": None, "problem": ""})
     if state.get("validations"):
@@ -316,6 +318,21 @@ def diagnose_project(
     text = json.dumps(record, indent=2, sort_keys=True) + "\n"
     artefacts.write_text(Path(folder) / RECORD_FILE, text)
     return record
+
+
+def check_started(state: dict) -> None:
+    """Refuse a run in which any agent did not start, so that it is kept as no result.
+
+    Its record would say only that the computer could not start the agent;
+    with none kept, the next start of the measurement runs it again.
+    """
+    idle = [
+        cost.node
+        for cost in (CostRecord.load(value) for value in state.get("costs") or [])
+        if cost.outcome == DID_NOT_START
+    ]
+    if idle:
+        raise AgentDidNotStart(f"{DID_NOT_START}: {', '.join(idle)}")
 
 
 def read_answers(bed: Path) -> dict[str, dict]:
