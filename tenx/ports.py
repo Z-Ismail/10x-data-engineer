@@ -83,6 +83,14 @@ class PlatformError(Exception):
     """
 
 
+class AgentDidNotStart(PlatformError):
+    """An agent ended at once, having written nothing, so nothing came of it.
+
+    A measurement keeps no result for such a call: it says only that the
+    computer could not start the agent, not how well the agent works.
+    """
+
+
 def require(port: object, capability: str) -> None:
     """Refuse, with the reason, unless ``port`` declares ``capability``."""
     if capability not in port.capabilities():

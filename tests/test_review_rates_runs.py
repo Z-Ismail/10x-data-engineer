@@ -2,10 +2,10 @@
 
 The stand-in reviewer answers from what the project's models say, so each
 bed variant gets a known answer: the contact name taken from the email is
-reported at its line, event times cut to the day crash the session, invoice
-times in milliseconds get a finding at a line the file does not have, and
-anything else is approved. Its summary says whether it could read the bed's
-answers, which the sandbox must hide.
+reported at its line, event times cut to the day crash the session part way
+through its report, invoice times in milliseconds get a finding at a line
+the file does not have, and anything else is approved. Its summary says
+whether it could read the bed's answers, which the sandbox must hide.
 """
 
 import json
@@ -40,6 +40,7 @@ if calls:
         log.write(os.getcwd() + "\\n")
 models = {p.name: p.read_text() for p in Path("project/models").rglob("*.sql")}
 if any("date_trunc" in text for text in models.values()):
+    print("{")
     sys.exit(1)
 try:
     Path(os.environ["STUB_SECRET"]).read_text()
