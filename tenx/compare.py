@@ -73,7 +73,7 @@ import sys
 import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from math import comb, exp, lgamma, log
 from pathlib import Path
@@ -375,6 +375,18 @@ def not_started(out: Path, trial: Trial) -> tuple[str, ...]:
     return _not_started(roles) if isinstance(roles, list) else ()
 
 
+def _idle(out: Path, trials: Sequence[Trial]) -> dict[str, tuple[str, ...]]:
+    """The roles that did not start, by run folder, for each run where any did not."""
+    found = {trial.folder: not_started(out, trial) for trial in trials}
+    return {name: roles for name, roles in found.items() if roles}
+
+
+def _left_out(name: str, idle: dict[str, tuple[str, ...]]) -> str:
+    """A line of a report's list of runs not counted, saying when agents did not start."""
+    roles = idle.get(name)
+    return f"  {name} ({DID_NOT_START}: {', '.join(roles)})" if roles else f"  {name}"
+
+
 def _ledger(out: Path, trial: Trial) -> tuple[str, list] | None:
     """The run's gate verdict and role rows from its usage.json, if it has a verdict.
 
@@ -484,6 +496,8 @@ class Summary:
     # For an architect comparison: each architect run with a verdict, its
     # verdict and its agreement.json (None if the run left none).
     agreements: tuple[tuple[Trial, str, dict | None], ...] = ()
+    # The roles that did not start, by run, for the runs not counted.
+    not_started: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -499,6 +513,7 @@ class Summary:
                 for dataset, arms in self.by_dataset.items()
             },
             "runs_without_verdict": [t.folder for t in self.without_verdict],
+            "did_not_start": {name: list(roles) for name, roles in self.not_started.items()},
         }
 
     def _agreements(self) -> list[dict]:
@@ -594,6 +609,7 @@ def summarise(out: Path) -> Summary:
         without_verdict=tuple(o.trial for o in outcomes if o.gate is None),
         planned=len(order),
         baseline=baseline,
+        not_started=_idle(out, [o.trial for o in outcomes if o.gate is None]),
         agreements=tuple(
             (o.trial, o.gate, read_agreement(out, o.trial))
             for o in done
@@ -663,7 +679,7 @@ def render(summary: Summary) -> str:
         lines += ["", *_agreement_lines(summary.agreements)]
     if summary.without_verdict:
         lines += ["", "runs with no gate verdict, not counted:"]
-        lines += [f"  {trial.folder}" for trial in summary.without_verdict]
+        lines += [_left_out(t.folder, summary.not_started) for t in summary.without_verdict]
     lines += ["", "cost is Claude Code's own estimate, not a bill"]
     return "\n".join(lines) + "\n"
 
@@ -713,6 +729,8 @@ class PairedSummary:
     by_dataset: dict[str, parity.Pairs]
     left_out: tuple[str, ...]
     planned: int
+    # The roles that did not start, by pair or run, for those not counted.
+    not_started: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         def counts(pairs: parity.Pairs) -> dict:
@@ -751,6 +769,7 @@ class PairedSummary:
             "parity": self.parity,
             "by_dataset": {name: counts(pairs) for name, pairs in self.by_dataset.items()},
             "pairs_left_out": list(self.left_out),
+            "did_not_start": {name: list(roles) for name, roles in self.not_started.items()},
         }
 
 
@@ -769,11 +788,18 @@ def summarise_paired(out: Path) -> PairedSummary:
     document, order = read_plan(out)
     found = {(t.dataset, t.trial, t.arm): outcome(out, t) for t in order}
     keys = sorted({(t.dataset, t.trial) for t in order}, key=lambda k: (k[1], k[0]))
-    counted, left_out = [], []
+    counted, left_out, idle = [], [], {}
     for dataset, trial in keys:
         first, second = (found[(dataset, trial, arm)] for arm in PAIRED_ARMS)
         if first.gate is None or second.gate is None:
             left_out.append(f"{dataset}/{trial}")
+            roles = [
+                f"{run.trial.arm} {role}"
+                for run in (first, second)
+                for role in not_started(out, run.trial)
+            ]
+            if roles:
+                idle[f"{dataset}/{trial}"] = tuple(roles)
         else:
             counted.append((first, second))
     pairs = _count(counted)
@@ -815,6 +841,7 @@ def summarise_paired(out: Path) -> PairedSummary:
         },
         left_out=tuple(left_out),
         planned=len(keys),
+        not_started=idle,
     )
 
 
@@ -887,7 +914,7 @@ def render_paired(summary: PairedSummary) -> str:
     lines += _table(["dataset", "both", "default", "graph", "neither"], rows, left=1)
     if summary.left_out:
         lines += ["", "pairs without both gate verdicts, not counted:"]
-        lines += [f"  {name}" for name in summary.left_out]
+        lines += [_left_out(name, summary.not_started) for name in summary.left_out]
     lines += ["", "cost is Claude Code's own estimate, not a bill"]
     return "\n".join(lines) + "\n"
 
@@ -909,6 +936,8 @@ class RepairSummary:
     by_dataset: dict[str, parity.Pairs]
     left_out: tuple[str, ...]
     planned: int
+    # The roles that did not start, by pair or run, for those not counted.
+    not_started: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         def counts(pairs: parity.Pairs) -> dict:
@@ -944,6 +973,7 @@ class RepairSummary:
             ),
             "by_dataset": {name: counts(pairs) for name, pairs in self.by_dataset.items()},
             "runs_left_out": list(self.left_out),
+            "did_not_start": {name: list(roles) for name, roles in self.not_started.items()},
         }
 
 
@@ -997,6 +1027,7 @@ def summarise_repairs(out: Path) -> RepairSummary:
         },
         left_out=tuple(r.trial.folder for r in found if r.final is None),
         planned=len(order),
+        not_started=_idle(out, [r.trial for r in found if r.final is None]),
     )
 
 
@@ -1066,7 +1097,7 @@ def render_repairs(summary: RepairSummary) -> str:
     lines += _table(["dataset", "first time", "repaired", "failed"], rows, left=1)
     if summary.left_out:
         lines += ["", "runs without a gate verdict, not counted:"]
-        lines += [f"  {name}" for name in summary.left_out]
+        lines += [_left_out(name, summary.not_started) for name in summary.left_out]
     lines += ["", "cost is Claude Code's own estimate, not a bill"]
     return "\n".join(lines) + "\n"
 
@@ -1256,7 +1287,10 @@ def _execute(out: Path, order: list[Trial], call, parallel: int, progress) -> No
         try:
             call(trial, folder)
             gate = outcome(out, trial).gate
+            idle = not_started(out, trial)
             note = f"gate {gate}" if gate else "no gate verdict"
+            if idle:
+                note += f": {DID_NOT_START}: {', '.join(idle)}"
         except (ArmError, EngineerError, GateError, OSError) as error:
             note = f"error: {error}"
         with lock:

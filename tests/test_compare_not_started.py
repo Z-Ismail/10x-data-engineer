@@ -18,6 +18,9 @@ from tenx.compare import (
     _execute,
     not_started,
     outcome,
+    render,
+    render_paired,
+    render_repairs,
     rounds,
     summarise,
     summarise_paired,
@@ -144,6 +147,66 @@ class ResumeTest(Folder):
         self.assertEqual(called, [idle])
         self.assertEqual(outcome(self.out, idle).gate, "FAIL")
         self.assertEqual(notes, [f"[2/2] {idle.folder}: gate FAIL"])
+
+    def test_a_run_that_still_did_not_start_says_so(self):
+        order = write_plan(self.out, ["d"], ["alone"], 1, 0)
+
+        def call(trial, folder):
+            leave(self.out, trial, "FAIL", ("cross-source", DNS), ("engineer", DNS))
+
+        notes = []
+        _execute(self.out, order, call, 1, notes.append)
+        expected = "[1/1] d/alone/1: no gate verdict: did not start: cross-source, engineer"
+        self.assertEqual(notes, [expected])
+
+
+class ReportTest(Folder):
+    def test_arm_report_names_the_roles(self):
+        order = write_plan(self.out, ["d"], ["alone", "both"], 1, 0)
+        leave(self.out, Trial("d", "alone", 1), "FAIL", ("engineer", DNS))
+        summary = summarise(self.out)
+        lines = render(summary).splitlines()
+        start = lines.index("runs with no gate verdict, not counted:")
+        self.assertEqual(
+            lines[start + 1 : start + 3],
+            [
+                f"  {t.folder}" + (" (did not start: engineer)" if t.arm == "alone" else "")
+                for t in order
+            ],
+        )
+        self.assertEqual(summary.to_dict()["did_not_start"], {"d/alone/1": ["engineer"]})
+
+    def test_paired_report_names_the_arm_and_role(self):
+        write_plan(self.out, ["a", "b"], PAIRED_ARMS, 1, 0, mode=PAIRED)
+        leave(self.out, Trial("a", "default", 1), "PASS", ("engineer", "success"))
+        leave(self.out, Trial("a", "graph", 1), "FAIL", ("cross-source", DNS))
+        for arm in PAIRED_ARMS:
+            leave(self.out, Trial("b", arm, 1), "PASS", ("engineer", "success"))
+        summary = summarise_paired(self.out)
+        lines = render_paired(summary).splitlines()
+        start = lines.index("pairs without both gate verdicts, not counted:")
+        self.assertEqual(
+            lines[start + 1 :],
+            [
+                "  a/1 (did not start: graph cross-source)",
+                "",
+                "cost is Claude Code's own estimate, not a bill",
+            ],
+        )
+        self.assertEqual(summary.to_dict()["did_not_start"], {"a/1": ["graph cross-source"]})
+
+    def test_repair_report_names_the_round(self):
+        write_plan(self.out, ["a", "b"], [REPAIR_ARM], 1, 0, mode=REPAIRS)
+        leave(self.out, Trial("b", REPAIR_ARM, 1), "PASS", ("engineer", "success"))
+        rows = [("engineer", "success"), ("engineer repair 1", DNS)]
+        leave(self.out, Trial("a", REPAIR_ARM, 1), "FAIL", *rows)
+        summary = summarise_repairs(self.out)
+        lines = render_repairs(summary).splitlines()
+        start = lines.index("runs without a gate verdict, not counted:")
+        self.assertEqual(
+            lines[start + 1 : start + 3], ["  a/repair/1 (did not start: engineer repair 1)", ""]
+        )
+        self.assertEqual(summary.to_dict()["did_not_start"], {"a/repair/1": ["engineer repair 1"]})
 
 
 if __name__ == "__main__":
