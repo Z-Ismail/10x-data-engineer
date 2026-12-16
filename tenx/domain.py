@@ -36,7 +36,7 @@ from tenx import artefacts
 from tenx import policy as _policy
 from tenx.ledger import RoleUsage
 from tenx.policy import PolicyError, Settlement, amount
-from tenx.ports import ValidationReport
+from tenx.ports import DID_NOT_START, ValidationReport
 
 if TYPE_CHECKING:
     from typing_extensions import Self
@@ -244,6 +244,8 @@ class CostRecord(Record):
             raise ValueError("a settled call needs its reservation, charge and overshoot")
         if self.estimated_usd is not None and self.cost_basis != "unknown":
             charged = self.estimated_usd
+        elif self.did_not_start:
+            charged = Decimal(0)
         else:
             charged = self.reserved_usd
         overshoot = max(charged - self.reserved_usd, Decimal(0))
@@ -253,6 +255,20 @@ class CostRecord(Record):
                 f"follow from the cost and reservation (charged {charged}, overshoot {overshoot})"
             )
         return self
+
+    @property
+    def did_not_start(self) -> bool:
+        """True when the call was charged nothing because its agent did not start.
+
+        A run settled before such calls were free charged its whole
+        reservation; its records keep that charge.
+        """
+        return (
+            self.outcome == DID_NOT_START
+            and self.cost_basis == "unknown"
+            and self.charged_usd is not None
+            and self.charged_usd == 0
+        )
 
     @classmethod
     def of(

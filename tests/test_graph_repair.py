@@ -8,9 +8,10 @@ from decimal import Decimal
 from graph_fakes import Fakes, GraphCase
 from test_graph_build import Dying
 
-from tenx.domain import ValidationResult
+from tenx.domain import CostRecord, ValidationResult
 from tenx.policy import Policy
 from tenx.repair import render
+from tenx.run import restored
 
 
 def usage_rows(out) -> list[tuple]:
@@ -123,6 +124,33 @@ class RepairTest(GraphCase, unittest.TestCase):
             "of US$0.90",
         )
         self.assertEqual(json.loads((self.out / "usage.json").read_text())["gate"], "FAIL")
+
+    def test_an_engineer_that_did_not_start_is_charged_nothing(self):
+        fakes = Fakes()
+        fakes.not_started = {"engineer"}
+        fakes.failing = [2, 1]
+        toolkit = fakes.toolkit(self.out, policy=Policy(run_usd=Decimal("1.00")))
+        state = self.invoke(toolkit, self.request(repairs=1))
+        # 0.07 spent, so the repair's 0.75 fits under 1.00. Charged its whole
+        # reservation, the engineer that did not start would have left
+        # 0.07 + 0.75 = 0.82, and 0.82 + 0.75 = 1.57 would refuse the repair.
+        self.assertEqual(fakes.calls.count("engineer"), 2)
+        self.assertEqual(state["reason"], "the repairs allowed (1) were made")
+        spending = json.loads((self.out / "budget.json").read_text())
+        self.assertEqual(
+            [(c["role"], c["charged_usd"], c["basis"]) for c in spending["calls"]],
+            [
+                ("cross-source", "0.07", "measured"),
+                ("engineer", "0", "did not start"),
+                ("engineer", "0", "did not start"),
+            ],
+        )
+        self.assertEqual((spending["spent_usd"], spending["reserved_usd"]), ("0.07", "0"))
+        costs = [CostRecord.load(cost) for cost in state["costs"]]
+        self.assertEqual([cost.did_not_start for cost in costs], [False, True, True])
+        # A resumed run puts them back at nothing.
+        again = restored(state, toolkit.roles)
+        self.assertEqual(again.to_dict()["calls"], spending["calls"])
 
     def test_a_crash_inside_a_repair_resumes_into_a_new_attempt(self):
         fakes = Fakes()

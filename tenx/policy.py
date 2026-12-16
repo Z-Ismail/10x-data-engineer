@@ -181,14 +181,27 @@ class Settlement:
     reservation: Reservation
     # The cost Claude Code reported, when it reported one it knew.
     measured_usd: Decimal | None
+    # True when the agent did not start: it ended on its own at once, having
+    # written nothing. Claude Code that cannot start sends no request.
+    did_not_start: bool = False
 
     @property
     def charged_usd(self) -> Decimal:
-        # With no known cost, the whole reservation is charged: the call may
-        # have spent all of it, and nothing says it spent less.
+        # An agent that did not start spent nothing. With no known cost
+        # otherwise, the whole reservation is charged: the call may have spent
+        # all of it, and nothing says it spent less.
+        if self.did_not_start:
+            return Decimal(0)
         if self.measured_usd is None:
             return self.reservation.cap
         return self.measured_usd
+
+    @property
+    def basis(self) -> str:
+        """How the charge was found."""
+        if self.did_not_start:
+            return "did not start"
+        return "measured" if self.measured_usd is not None else "whole reservation"
 
     @property
     def overshoot_usd(self) -> Decimal:
@@ -202,7 +215,7 @@ class Settlement:
             "cap_usd": str(self.reservation.cap),
             "measured_usd": None if self.measured_usd is None else str(self.measured_usd),
             "charged_usd": str(self.charged_usd),
-            "basis": "measured" if self.measured_usd is not None else "whole reservation",
+            "basis": self.basis,
             "overshoot_usd": str(self.overshoot_usd),
         }
 
@@ -248,25 +261,32 @@ class Budget:
             self._open[reservation.number] = reservation
             return reservation
 
-    def settle(self, reservation: Reservation, cost_usd, cost_known: bool) -> Settlement:
+    def settle(
+        self, reservation: Reservation, cost_usd, cost_known: bool, did_not_start: bool = False
+    ) -> Settlement:
         """Replace a reservation with what the call cost.
 
         ``cost_usd`` is the cost Claude Code reported, and ``cost_known`` whether
         it knew every model's price; otherwise the whole reservation is charged.
+        A call whose agent did not start is charged nothing, whatever it reported.
         """
         with self._lock:
             if self._open.get(reservation.number) != reservation:
                 raise ValueError(f"reservation {reservation.number} is not open")
             del self._open[reservation.number]
-            settlement = Settlement(reservation, measured(cost_usd) if cost_known else None)
+            known = measured(cost_usd) if cost_known and not did_not_start else None
+            settlement = Settlement(reservation, known, did_not_start)
             self._settled.append(settlement)
             return settlement
 
-    def restore(self, role: str, kind: str, cap, measured_usd) -> Settlement:
+    def restore(
+        self, role: str, kind: str, cap, measured_usd, did_not_start: bool = False
+    ) -> Settlement:
         """Put back a call settled before the run stopped, so a resumed run counts it.
 
         ``cap`` is what was reserved for it and ``measured_usd`` the known cost
-        it was settled at, or None if it was charged its whole reservation.
+        it was settled at, or None if it was charged its whole reservation, or
+        nothing because its agent did not start (``did_not_start``).
         The call already ran, so the ceiling is not checked again; the next
         reservation is checked against it.
         """
@@ -276,7 +296,7 @@ class Budget:
         with self._lock:
             self._next += 1
             reservation = Reservation(self._next, role, kind, amount(cap, f"{role} cap"))
-            settlement = Settlement(reservation, known)
+            settlement = Settlement(reservation, None if did_not_start else known, did_not_start)
             self._settled.append(settlement)
             return settlement
 

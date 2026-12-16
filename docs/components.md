@@ -450,8 +450,8 @@ line of Claude Code's error output that names the error rather than the
 note or crash banner after it (for example `did not start: it ended after
 0.22 s and wrote nothing (exit 1: error: Failed to start HTTP Client
 thread: EAGAIN)`), its usage row says `did not start`, and a graph run's
-summary names it before the gate's report. Every agent role is run this
-way.
+summary names it before the gate's report and charges it nothing (see
+[Spending policy](#spending-policy)). Every agent role is run this way.
 
 An earlier run of the engineer alone, before the cross-source agent ran by
 default:
@@ -786,8 +786,11 @@ still reserved and the new reservation fit the run's ceiling; otherwise the
 call is not started and the run stops with `stopped: budget`. When the call
 ends, the reservation is settled with the cost Claude Code reported, or with
 the whole reservation when it reported none (a crash, a timeout) or did not
-know a model's price. A call that passed its cap is charged what it cost,
-and the report names it. An example with made-up figures, from the tests:
+know a model's price. A call whose agent [did not start](#engineer-agent)
+is charged nothing: Claude Code that cannot start ends before it sends any
+request, so its reservation is freed for the next call. A call that passed
+its cap is charged what it cost, and the report names it. An example with
+made-up figures, from the tests:
 
 ```
 budget (US$, Claude Code's own estimates): ceiling 2.00, spent 1.222, still reserved 0.10
@@ -796,6 +799,7 @@ call           cap  measured  charged  charged as
 scout a       0.10     0.012    0.012  measured
 cross-source  0.40         -     0.40  whole reservation
 engineer      0.75      0.81     0.81  measured
+scout c       0.10         -        0  did not start
 engineer passed its cap by US$0.06: Claude Code checks the cap only after each model response
 ```
 
