@@ -173,6 +173,9 @@ class Fakes:
         self.failing: list[int] | None = None
         # Called with the engineer's folder after it writes its model.
         self.engineer_also = None
+        # Roles whose agents end at once having written nothing, as Claude
+        # Code does when it cannot start.
+        self.not_started: set[str] = set()
         self.seen: dict[str, list[str]] = {}
 
     def _capable(self, port: str, all_of: set[str]) -> frozenset[str]:
@@ -229,6 +232,8 @@ class Fakes:
         self.seen[role.name] = sorted(
             path.relative_to(workspace).as_posix() for path in workspace.rglob("*")
         )
+        if role.name in self.not_started:
+            return AgentRun(1, None, message="error: cannot start", ran_for=0.1, wrote=False)
         if role.name == "engineer":
             (workspace / "models" / "orders.sql").write_text("select 1\n")
             if self.engineer_also is not None:

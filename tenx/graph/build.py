@@ -339,7 +339,9 @@ def call_agent(
         toolkit.mounts(attempt.work.resolve(), raw),
     )
     usage = role_usage(role.name, agent.report, agent.missing)
-    settlement = toolkit.budget.settle(reservation, usage.cost_usd, usage.cost_known)
+    settlement = toolkit.budget.settle(
+        reservation, usage.cost_usd, usage.cost_known, agent.did_not_start
+    )
     costs.append(_record(toolkit, state, step, attempt.number, usage, settlement))
     if agent.report is not None:
         artefacts.finish(attempt, artefacts.COMPLETE, [AGENT_FILE])

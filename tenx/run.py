@@ -168,7 +168,7 @@ def restored(state: dict, roles: dict) -> Budget:
         cost = CostRecord.load(value)
         known = cost.estimated_usd if cost.cost_basis != "unknown" else None
         kind = roles[cost.node].budget_kind if cost.node in roles else cost.node
-        budget.restore(cost.role, kind, cost.reserved_usd, known)
+        budget.restore(cost.role, kind, cost.reserved_usd, known, cost.did_not_start)
     return budget
 
 
