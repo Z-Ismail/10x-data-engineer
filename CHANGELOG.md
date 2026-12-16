@@ -6,6 +6,16 @@ Notable changes to this project.
 
 ### Fixed
 
+- A graph run charged an agent call that did not start its whole
+  reservation, as it charges any call whose cost is unknown, though
+  Claude Code that cannot start sends no request. A run whose agents all
+  failed to start was charged US$1.90 of its US$2.00 ceiling for calls
+  that spent nothing, and a further repair could be refused as a budget
+  stop. Such a call is now charged nothing (`did not start` in
+  `budget.json`), its reservation is freed for the next call, a resumed
+  run puts it back at nothing, and the run's summary says so. A call
+  that ended for any other reason without a report is still charged its
+  whole reservation.
 - Measurements counted a run whose agents could not start as a failure of
   the arm or agent being measured, so a fault of the computer could move a
   comparison's verdict or a reviewer's, diagnosis or fix rate. A run in
