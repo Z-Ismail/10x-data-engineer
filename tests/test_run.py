@@ -263,7 +263,7 @@ class CommandLineTest(unittest.TestCase):
                 "status: failed\n"
                 "reason: the repairs allowed (1) were made\n"
                 "did not start: engineer, engineer repair 1 (each ended within 2 s of being "
-                "started, having written nothing)\n"
+                "started, having written nothing; charged nothing)\n"
             ),
             done.stdout,
         )
@@ -277,6 +277,20 @@ class CommandLineTest(unittest.TestCase):
                 ("engineer", "did not start"),
                 ("engineer repair 1", "did not start"),
             ],
+        )
+        spending = json.loads((self.out / "budget.json").read_text())
+        self.assertEqual(
+            [(call["charged_usd"], call["basis"]) for call in spending["calls"]],
+            [("0.1204", "measured"), ("0", "did not start"), ("0", "did not start")],
+        )
+        status = self.tenx("status", "--out", str(self.out))
+        self.assertEqual(status.returncode, 0, status.stderr)
+        # Only the cross-source agent's reported 0.1204.
+        self.assertTrue(
+            status.stdout.endswith(
+                "charged to the budget: US$0.1204 (Claude Code's estimates, not a bill)\n"
+            ),
+            status.stdout,
         )
 
     def test_a_run_repaired_after_the_gate_fails(self):

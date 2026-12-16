@@ -275,6 +275,39 @@ class BudgetTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             budget.restore("scout c", "scout", "0.01", Decimal("-0.01"))
 
+    def test_a_call_that_did_not_start_is_charged_nothing(self):
+        # A ceiling that holds exactly one engineer call.
+        budget = Budget(caps("0.75"))
+        reservation = budget.reserve("engineer", "engineer")
+        # Whatever it reported, a call whose agent did not start spent nothing.
+        for cost, known in [(None, False), (0.12, True)]:
+            with self.subTest(cost=cost, known=known):
+                settled = budget.settle(reservation, cost, known, did_not_start=True)
+                self.assertIsNone(settled.measured_usd)
+                self.assertEqual(settled.charged_usd, Decimal(0))
+                self.assertEqual(settled.overshoot_usd, Decimal(0))
+                self.assertEqual(settled.basis, "did not start")
+                self.assertEqual(budget.spent_usd, Decimal(0))
+                # The room it held is free again: the next engineer call fits exactly.
+                reservation = budget.reserve("engineer repair 1", "engineer")
+        with self.assertRaises(BudgetStop):
+            budget.reserve("cross-source", "cross-source")
+
+    def test_a_restored_call_that_did_not_start_is_still_charged_nothing(self):
+        before = Budget(caps("2.00"))
+        before.settle(before.reserve("cross-source", "cross-source"), 0.0734, True)
+        before.settle(before.reserve("engineer", "engineer"), None, False, did_not_start=True)
+        after = Budget(caps("2.00"))
+        restored = [
+            after.restore("cross-source", "cross-source", "0.40", Decimal("0.0734")),
+            after.restore("engineer", "engineer", "0.75", None, did_not_start=True),
+        ]
+        self.assertEqual([s.to_dict() for s in restored], [s.to_dict() for s in before.settlements])
+        self.assertEqual(after.spent_usd, Decimal("0.0734"))
+        # A measured cost given with the flag is not charged either.
+        flagged = after.restore("scout a", "scout", "0.10", Decimal("0.05"), did_not_start=True)
+        self.assertEqual((flagged.measured_usd, flagged.charged_usd), (None, Decimal(0)))
+
     def test_unknown_kind_is_refused_before_reserving(self):
         budget = Budget()
         with self.assertRaises(PolicyError):
@@ -315,6 +348,7 @@ class ReportTest(unittest.TestCase):
         budget.settle(budget.reserve("scout a", "scout"), 0.012, True)
         budget.settle(budget.reserve("cross-source", "cross-source"), None, True)
         budget.settle(budget.reserve("engineer", "engineer"), 0.81, True)
+        budget.settle(budget.reserve("scout c", "scout"), None, False, did_not_start=True)
         budget.reserve("scout b", "scout")
         return budget
 
@@ -338,7 +372,18 @@ class ReportTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            [call["charged_usd"] for call in record["calls"]], ["0.012", "0.40", "0.81"]
+            record["calls"][3],
+            {
+                "role": "scout c",
+                "cap_usd": "0.10",
+                "measured_usd": None,
+                "charged_usd": "0",
+                "basis": "did not start",
+                "overshoot_usd": "0",
+            },
+        )
+        self.assertEqual(
+            [call["charged_usd"] for call in record["calls"]], ["0.012", "0.40", "0.81", "0"]
         )
         json.dumps(record)
 
@@ -352,6 +397,7 @@ class ReportTest(unittest.TestCase):
             "scout a       0.10     0.012    0.012  measured\n"
             "cross-source  0.40         -     0.40  whole reservation\n"
             "engineer      0.75      0.81     0.81  measured\n"
+            "scout c       0.10         -        0  did not start\n"
             "engineer passed its cap by US$0.06: Claude Code checks the cap only "
             "after each model response\n",
         )
