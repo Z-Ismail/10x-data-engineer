@@ -407,7 +407,7 @@ def summary(state: dict) -> str:
     if idle:
         lines.append(
             f"did not start: {', '.join(idle)} (each ended within {START_SECONDS:g} s "
-            "of being started, having written nothing)"
+            "of being started, having written nothing; charged nothing)"
         )
     attempts = state.get("attempts") or {}
     if request.workflow == "operate":
