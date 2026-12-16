@@ -230,10 +230,10 @@ def report(cost, basis="list", subtype="success") -> dict:
     }
 
 
-def settled(kind, usage):
+def settled(kind, usage, did_not_start=False):
     budget = Budget()
     reservation = budget.reserve(usage.role, kind)
-    return budget.settle(reservation, usage.cost_usd, usage.cost_known)
+    return budget.settle(reservation, usage.cost_usd, usage.cost_known, did_not_start)
 
 
 class CostRecordTest(unittest.TestCase):
@@ -306,6 +306,39 @@ class CostRecordTest(unittest.TestCase):
                 self.assertEqual((dumped["charged_usd"], dumped["overshoot_usd"]), ("0.75", "0"))
         dumped = self.record(role_usage("engineer", None, "timed out")).dump()
         self.assertEqual((dumped["turns"], dumped["models"]), (None, []))
+
+    def test_a_call_that_did_not_start_is_charged_nothing(self):
+        usage = role_usage("engineer", None, "did not start")
+        record = self.record(usage, settled("engineer", usage, did_not_start=True))
+        dumped = record.dump()
+        self.assertEqual((dumped["estimated_usd"], dumped["cost_basis"]), (None, "unknown"))
+        self.assertEqual(
+            (dumped["reserved_usd"], dumped["charged_usd"], dumped["overshoot_usd"]),
+            ("0.75", "0", "0"),
+        )
+        self.assertTrue(record.did_not_start)
+        self.assertEqual(CostRecord.load(dumped), record)
+        # A run settled before such calls were free charged its whole
+        # reservation; that record still loads, and says it was charged.
+        older = CostRecord.load({**dumped, "charged_usd": "0.75"})
+        self.assertFalse(older.did_not_start)
+        # Nothing else is charged nothing, and a call that did not start is
+        # charged nothing or its whole reservation, nothing between.
+        no_report = self.record(role_usage("engineer", None, "no report"))
+        for changes in [
+            {"charged_usd": "0.10"},
+            {"charged_usd": "0", "overshoot_usd": "0.01"},
+            {**no_report.dump(), "reserved_usd": "0.75", "charged_usd": "0", "overshoot_usd": "0"},
+        ]:
+            with self.subTest(changes=changes), self.assertRaises(RecordError):
+                CostRecord.load({**dumped, **changes})
+        for other in ["no report", "timed out", "interrupted"]:
+            with self.subTest(outcome=other):
+                self.assertFalse(
+                    CostRecord.load(
+                        {**dumped, "outcome": other, "charged_usd": "0.75"}
+                    ).did_not_start
+                )
 
     def test_a_call_not_reserved_has_no_settlement(self):
         dumped = self.record(role_usage("engineer", report(0.1))).dump()
