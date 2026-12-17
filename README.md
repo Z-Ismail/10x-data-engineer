@@ -126,7 +126,7 @@ if:
 
 ## Getting started
 
-Requirements: Python 3.10 or later;
+Requirements: Python 3.11 or later;
 [Claude Code](https://code.claude.com/docs) installed and signed in for the
 agents; and on Linux, bubblewrap (`sudo apt install bubblewrap` on Debian
 and Ubuntu, `sudo dnf install bubblewrap` on Fedora) for the sandbox.
