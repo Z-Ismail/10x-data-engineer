@@ -1,14 +1,22 @@
-"""The built package holds every module of the source tree."""
+"""The built package holds every module of the source tree, and says which Python it needs."""
 
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def requires_python() -> str:
+    """The package's ``requires-python``, as ``pyproject.toml`` gives it."""
+    with open(ROOT / "pyproject.toml", "rb") as file:
+        return tomllib.load(file)["project"]["requires-python"]
 
 
 def source_modules() -> set[str]:
@@ -53,9 +61,40 @@ class WheelTest(unittest.TestCase):
             (wheel,) = Path(folder).glob("tenx-*.whl")
             with zipfile.ZipFile(wheel) as archive:
                 packaged = {name for name in archive.namelist() if name.startswith("tenx/")}
+                (metadata,) = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
+                lines = archive.read(metadata).decode("utf-8").splitlines()
+        self.assertIn(f"Requires-Python: {requires_python()}", lines)
         expected = source_modules()
         self.assertIn("tenx/adapters/duckdb.py", expected)
         self.assertEqual(packaged, expected)
+
+
+class PythonFloorTest(unittest.TestCase):
+    """The oldest Python the package supports is the one named everywhere, and CI tests it."""
+
+    def floor(self) -> str:
+        found = re.fullmatch(r">=(3\.\d+)", requires_python())
+        self.assertIsNotNone(found, requires_python())
+        return found.group(1)
+
+    def test_the_floor_is_the_oldest_python_ci_runs_the_tests_on(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        named = re.findall(r'^\s*-?\s*python(?:-version)?: "(3\.\d+)"', workflow, re.MULTILINE)
+        self.assertIn(self.floor(), named)
+        oldest = min(named, key=lambda version: tuple(map(int, version.split("."))))
+        self.assertEqual(oldest, self.floor())
+
+    def test_the_readme_and_contributing_guide_name_the_floor(self):
+        for name in ("README.md", "CONTRIBUTING.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            with self.subTest(name):
+                self.assertIn(f"Python {self.floor()} or later", text)
+                self.assertEqual(len(re.findall(r"Python 3\.\d+ or later", text)), 1)
+
+    def test_ruff_reads_the_code_as_the_floor_runs_it(self):
+        with open(ROOT / "pyproject.toml", "rb") as file:
+            target = tomllib.load(file)["tool"]["ruff"]["target-version"]
+        self.assertEqual(target, "py" + self.floor().replace(".", ""))
 
 
 if __name__ == "__main__":
