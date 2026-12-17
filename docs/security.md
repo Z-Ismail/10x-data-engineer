@@ -11,7 +11,10 @@ folders, the repository and the run folder are replaced by empty folders that
 are discarded when the agent stops; then only what the agent's work needs is
 put back: its own folder (the one place it can write), the add-on's agent
 files, the programs it runs (Claude Code, Python and dbt) and, for the
-engineer, the raw files, read-only. The
+engineer, the raw files, read-only. Where the Python's path passes through
+a link inside an emptied folder, as uv's virtual environments do (a link
+named for the minor version under the home folder), that link alone is
+made again, when what it leads to is shown. The
 gate's expectations, the reference project the gate is tested against, the
 gate's work and the other agents' reports are never visible. The agent's
 processes have their own process ids and stop when the run stops. The tests

@@ -4,8 +4,21 @@ Notable changes to this project.
 
 ## Unreleased
 
+### Changed
+
+- Python 3.11 or later is now required. Python 3.10 reached its end of
+  life on 2026-10-01, and on it the installer chose DuckDB 1.5 and
+  dbt-duckdb 1.11, which nothing here was tested with (DuckDB 2.0 and
+  dbt-duckdb 1.12 need 3.11). The tests now also run on Python 3.11 in CI.
+
 ### Fixed
 
+- A virtual environment made by uv with a Python uv installed could not
+  run in the sandbox: uv points the environment's python at a link named
+  for the minor version under the home folder, which the sandbox empties,
+  so every sandboxed run was refused with a message about AppArmor. Each
+  link on the way from the running Python to its interpreter that the
+  sandbox hid is now made again inside it, when what it leads to is shown.
 - A graph run charged an agent call that did not start its whole
   reservation, as it charges any call whose cost is unknown, though
   Claude Code that cannot start sends no request. A run whose agents all
