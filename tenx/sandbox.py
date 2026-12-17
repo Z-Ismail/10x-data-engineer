@@ -391,6 +391,52 @@ def python_folders() -> tuple[Path, ...]:
     return tuple(unique)
 
 
+def path_links(path: str | Path) -> tuple[tuple[Path, str], ...]:
+    """Every link met on the way to the file ``path`` names, with what each link says.
+
+    In the order they are followed, as the kernel follows them; a link that
+    leads to a link is listed, then the one it leads to. A chain that does
+    not end within 40 links (the kernel's own limit) stops there.
+    """
+    found: list[tuple[Path, str]] = []
+    pending = list(Path(os.path.abspath(path)).parts[1:])
+    current = Path("/")
+    while pending:
+        part = pending.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        if part in ("", "."):
+            continue
+        candidate = current / part
+        if not candidate.is_symlink():
+            current = candidate
+            continue
+        if len(found) == 40:
+            break
+        value = os.readlink(candidate)
+        found.append((candidate, value))
+        target = Path(value)
+        if target.is_absolute():
+            current = Path("/")
+            pending = [*target.parts[1:], *pending]
+        else:
+            pending = [*target.parts, *pending]
+    return tuple(found)
+
+
+def python_links() -> tuple[tuple[Path, str], ...]:
+    """The links on the way from this Python's path to the interpreter.
+
+    uv points a virtual environment's python at a link named for the minor
+    version in its own folder under the home folder (``cpython-3.12-...``),
+    which leads to the installed patch version. The sandbox hides the home
+    folder and shows only the resolved folders, so such a link must be made
+    again inside it for the environment's python to start.
+    """
+    return path_links(os.path.normpath(os.path.abspath(sys.executable)))
+
+
 def landlock_abi() -> int:
     """The Landlock ABI version this kernel offers; 0 where it has none or it is off."""
     if not sys.platform.startswith("linux"):
@@ -553,6 +599,7 @@ class Bubblewrap:
                         "use a folder that does not contain it"
                     )
         files = self._files(mounts.files, [path for path, flag in binds if flag == "--bind"])
+        shown = [path for path, _ in binds]
         # Read-only paths need putting back only from under a mask, since
         # everything else is read-only already; writable ones always.
         binds = [
@@ -585,6 +632,15 @@ class Bubblewrap:
                     read_only.append(Path(covering[1]))
         for path, flag in binds:
             arguments += [flag, str(path), str(path)]
+        # A link on the way to this Python that an empty folder hid is made
+        # again, when what it leads to is shown (python_links).
+        for link, value in python_links():
+            if (
+                any(_inside(link, masked) for masked in masks)
+                and not any(_inside(link, bound) for bound, _ in binds)
+                and any(_inside(link.resolve(), path) for path in shown)
+            ):
+                arguments += ["--symlink", value, str(link)]
         for source, target in files:
             arguments += ["--bind", str(source), str(target)]
         # Folders put back are mounted after the empty ones, so a hidden path

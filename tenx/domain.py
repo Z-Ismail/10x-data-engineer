@@ -39,7 +39,7 @@ from tenx.policy import PolicyError, Settlement, amount
 from tenx.ports import DID_NOT_START, ValidationReport
 
 if TYPE_CHECKING:
-    from typing_extensions import Self
+    from typing import Self
 
 __all__ = [
     "STEPS",

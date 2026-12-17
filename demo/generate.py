@@ -16,7 +16,7 @@ import argparse
 import csv
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -32,7 +32,7 @@ OTHER_MAILBOXES = ["accounts", "finance", "ap", "invoices", "admin"]
 
 
 def month_start(month: int) -> datetime:
-    return datetime(2026, 1 + month, 1, tzinfo=timezone.utc)
+    return datetime(2026, 1 + month, 1, tzinfo=UTC)
 
 
 def to_minor(price: int, currency: str) -> int:

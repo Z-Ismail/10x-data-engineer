@@ -9,7 +9,7 @@ make demo-data
 make profile
 ```
 
-Python 3.10 or later. `make install` installs the package in editable mode
+Python 3.11 or later. `make install` installs the package in editable mode
 together with DuckDB, dbt, and LangGraph and Pydantic for the workflow.
 The gate tests run `dbt build` many times and take a few minutes.
 `make test-parallel` runs the same tests one module per process, as many
