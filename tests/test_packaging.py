@@ -129,6 +129,23 @@ class DependencyFloorTest(unittest.TestCase):
         floors = dict(floor_of(requirement) for requirement in dependencies())
         self.assertEqual(floors["duckdb"], "2.0")
 
+    def test_ci_tests_the_oldest_versions_on_the_oldest_python(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        legs = re.findall(
+            r'- python: "(3\.\d+)"\n\s+check: (.+)\n\s+install: (\S+)', workflow, re.MULTILINE
+        )
+        self.assertEqual(
+            {(python, install) for python, _check, install in legs},
+            {("3.12", "install"), (requires_python().removeprefix(">="), "install-oldest")},
+        )
+        self.assertIn("run: make ${{ matrix.install }}", workflow)
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        target = re.search(r"^install-oldest:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+        self.assertIsNotNone(target)
+        recipe = target.group(1).replace("\\\n", " ")
+        self.assertRegex(recipe, r"uv pip install .*--resolution lowest-direct")
+        self.assertIn('-e ".[pipeline,graph]"', recipe)
+
     def test_floors_are_read_as_written(self):
         self.assertEqual(floor_of("duckdb>=2.0"), ("duckdb", "2.0"))
         self.assertEqual(floor_of("dbt-core~=1.12"), ("dbt-core", "1.12"))

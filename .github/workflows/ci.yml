@@ -14,8 +14,10 @@ concurrency:
 
 jobs:
   test:
-    # The whole suite on the main Python and on the oldest the package
-    # supports (requires-python). The main one keeps the check's name.
+    # The whole suite on the main Python with the newest dependencies, and
+    # on the oldest Python the package supports (requires-python) with the
+    # oldest version of each dependency that pyproject.toml allows. The
+    # main one keeps the check's name.
     name: ${{ matrix.check }}
     strategy:
       fail-fast: false
@@ -23,8 +25,10 @@ jobs:
         include:
           - python: "3.12"
             check: test
+            install: install
           - python: "3.11"
-            check: test on Python 3.11
+            check: test on the oldest versions
+            install: install-oldest
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -33,7 +37,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install
-        run: make install
+        run: make ${{ matrix.install }}
       - name: Install bubblewrap
         # Ubuntu 24.04 lets a program set up a sandbox only if an AppArmor
         # profile allows it to create user namespaces; bubblewrap has none.
