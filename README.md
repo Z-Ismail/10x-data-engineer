@@ -132,7 +132,7 @@ agents; and on Linux, bubblewrap (`sudo apt install bubblewrap` on Debian
 and Ubuntu, `sudo dnf install bubblewrap` on Fedora) for the sandbox.
 
 ```
-make install    # the package, DuckDB, dbt and LangGraph
+make install    # the package, DuckDB (2.0 or later), dbt and LangGraph
 make demo-data  # three demo source systems with planted defects
 make test
 make engineer   # the agents build the demo project, then the gate checks it
