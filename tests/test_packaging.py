@@ -97,5 +97,44 @@ class PythonFloorTest(unittest.TestCase):
         self.assertEqual(target, "py" + self.floor().replace(".", ""))
 
 
+def dependencies() -> list[str]:
+    """The package's own and its install extras' dependencies, as written."""
+    with open(ROOT / "pyproject.toml", "rb") as file:
+        project = tomllib.load(file)["project"]
+    extras = project["optional-dependencies"]
+    return project["dependencies"] + extras["pipeline"] + extras["graph"]
+
+
+def floor_of(requirement: str) -> tuple[str, str | None]:
+    """A requirement's name and the lowest version it allows, or None."""
+    name = re.match(r"[A-Za-z0-9_.-]+", requirement).group(0).lower()
+    found = re.search(r"(?:>=|~=|==)\s*([0-9][0-9.]*)", requirement)
+    return name, found.group(1) if found else None
+
+
+class DependencyFloorTest(unittest.TestCase):
+    """Every dependency names the oldest version it works with."""
+
+    def test_every_dependency_has_a_lower_bound(self):
+        # So that the oldest allowed versions can be installed and tested; a
+        # dependency without a floor would be installed at its first release.
+        for requirement in dependencies():
+            with self.subTest(requirement):
+                self.assertIsNotNone(floor_of(requirement)[1])
+
+    def test_duckdb_is_at_least_two(self):
+        # The contract's counting confines DuckDB with settings older
+        # versions lack (allowed_directories from 1.2), and every test
+        # runs on 2.0.
+        floors = dict(floor_of(requirement) for requirement in dependencies())
+        self.assertEqual(floors["duckdb"], "2.0")
+
+    def test_floors_are_read_as_written(self):
+        self.assertEqual(floor_of("duckdb>=2.0"), ("duckdb", "2.0"))
+        self.assertEqual(floor_of("dbt-core~=1.12"), ("dbt-core", "1.12"))
+        self.assertEqual(floor_of("langgraph>=1.2.18,<1.3"), ("langgraph", "1.2.18"))
+        self.assertEqual(floor_of("pydantic<3"), ("pydantic", None))
+
+
 if __name__ == "__main__":
     unittest.main()
