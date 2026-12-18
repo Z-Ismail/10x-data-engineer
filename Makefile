@@ -1,9 +1,16 @@
 PYTHON ?= python3
 
-.PHONY: install test test-parallel lint demo-data profile overlap engineer engineer-alone engineer-scouts engineer-graph engineer-brief engineer-architect engineer-reviewer diagnose equivalence compare parity repairs compare-architect review-rates diagnosis-rates fix-rates clean
+.PHONY: install install-oldest test test-parallel lint demo-data profile overlap engineer engineer-alone engineer-scouts engineer-graph engineer-brief engineer-architect engineer-reviewer diagnose equivalence compare parity repairs compare-architect review-rates diagnosis-rates fix-rates clean
 
 install:
 	$(PYTHON) -m pip install -e ".[pipeline,graph]"
+
+# The same, with each dependency named in pyproject.toml at the oldest
+# version it allows (the rest at their newest), as CI tests it.
+install-oldest:
+	$(PYTHON) -m pip install "uv==0.11.32"
+	$(PYTHON) -m uv pip install --python $(PYTHON) --resolution lowest-direct \
+		-e ".[pipeline,graph]"
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v

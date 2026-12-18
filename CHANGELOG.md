@@ -6,6 +6,12 @@ Notable changes to this project.
 
 ### Changed
 
+- DuckDB 2.0 or later is now required. The package allowed DuckDB 1.1,
+  which lacks the setting the contract's counting uses to confine
+  DuckDB to the raw files (added in 1.2), so with DuckDB 1.1 installed
+  every contract count failed to start; nothing was tested below 2.0.
+  CI's second test run now installs each dependency at the oldest
+  version `pyproject.toml` allows, on the oldest supported Python.
 - Python 3.11 or later is now required. Python 3.10 reached its end of
   life on 2026-10-01, and on it the installer chose DuckDB 1.5 and
   dbt-duckdb 1.11, which nothing here was tested with (DuckDB 2.0 and
