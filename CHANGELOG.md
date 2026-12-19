@@ -6,6 +6,11 @@ Notable changes to this project.
 
 ### Changed
 
+- The tests now also run on 64-bit Arm Linux (aarch64) in CI. The
+  sandbox's seccomp filter has its own system call numbers there, which
+  until now were checked only against the kernel's tables; the whole
+  suite, with the filter installed in real processes and every sandboxed
+  build under it, passes on GitHub's arm64 runner.
 - DuckDB 2.0 or later is now required. The package allowed DuckDB 1.1,
   which lacks the setting the contract's counting uses to confine
   DuckDB to the raw files (added in 1.2), so with DuckDB 1.1 installed

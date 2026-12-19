@@ -13,11 +13,17 @@ Python 3.11 or later. `make install` installs the package in editable mode
 together with DuckDB, dbt, and LangGraph and Pydantic for the workflow.
 The gate tests run `dbt build` many times and take a few minutes.
 `make test-parallel` runs the same tests one module per process, as many
-at a time as there are processors; CI uses it. CI runs the tests twice:
-on Python 3.12 with the newest versions the dependencies allow, and on the
-oldest Python the package supports with each dependency in
+at a time as there are processors; CI uses it. CI runs the tests three
+times: on Python 3.12 with the newest versions the dependencies allow; on
+the oldest Python the package supports with each dependency in
 `pyproject.toml` at the oldest version it allows (`make install-oldest`,
-which uses uv). A dependency added there needs a lower bound that works.
+which uses uv); and on a 64-bit Arm runner (`test on arm64`), where the
+sandbox's seccomp filter has its own system call numbers. A dependency
+added there needs a lower bound that works. Each run sets
+`TENX_REQUIRE_MACHINE` to its machine (`x86_64` or `aarch64`), and
+`tests/test_machine.py` then fails if the tests run anywhere else or the
+sandbox has no filter for that machine, since the filter's real-process
+tests skip on a machine without one.
 
 The sandbox tests need bubblewrap (`sudo apt install bubblewrap`) and are
 skipped without it, unless `TENX_REQUIRE_SANDBOX=1` is set, as CI does; then
