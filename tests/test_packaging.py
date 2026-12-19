@@ -112,6 +112,43 @@ def floor_of(requirement: str) -> tuple[str, str | None]:
     return name, found.group(1) if found else None
 
 
+def ci_test_legs() -> list[tuple[str, str, str, str, str]]:
+    """CI's test legs as (python, check, install, runner, machine), as the workflow names them."""
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    return re.findall(
+        r'- python: "(3\.\d+)"\n\s+check: (.+)\n\s+install: (\S+)\n'
+        r"\s+runner: (\S+)\n\s+machine: (\S+)\n",
+        workflow,
+    )
+
+
+class MachineLegTest(unittest.TestCase):
+    """CI runs the whole suite on each machine the sandbox's filter is written for."""
+
+    def test_each_leg_names_the_machine_its_runner_is(self):
+        machines = {"ubuntu-latest": "x86_64", "ubuntu-24.04-arm": "aarch64"}
+        legs = ci_test_legs()
+        self.assertEqual(len(legs), 3)
+        for _python, check, _install, runner, machine in legs:
+            with self.subTest(check):
+                self.assertEqual(machines.get(runner), machine)
+
+    def test_every_machine_with_a_filter_has_a_leg(self):
+        from tenx.seccomp import MACHINES
+
+        named = {machine for *_, machine in ci_test_legs()}
+        self.assertEqual(named, {"x86_64", "aarch64"})
+        self.assertEqual({MACHINES[machine] for machine in named}, set(MACHINES.values()))
+
+    def test_the_arm64_leg_runs_the_whole_suite_on_its_machine(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            ("3.12", "test on arm64", "install", "ubuntu-24.04-arm", "aarch64"), ci_test_legs()
+        )
+        self.assertIn("runs-on: ${{ matrix.runner }}", workflow)
+        self.assertIn("TENX_REQUIRE_MACHINE: ${{ matrix.machine }}", workflow)
+
+
 class DependencyFloorTest(unittest.TestCase):
     """Every dependency names the oldest version it works with."""
 
@@ -131,12 +168,14 @@ class DependencyFloorTest(unittest.TestCase):
 
     def test_ci_tests_the_oldest_versions_on_the_oldest_python(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        legs = re.findall(
-            r'- python: "(3\.\d+)"\n\s+check: (.+)\n\s+install: (\S+)', workflow, re.MULTILINE
-        )
+        legs = ci_test_legs()
         self.assertEqual(
-            {(python, install) for python, _check, install in legs},
-            {("3.12", "install"), (requires_python().removeprefix(">="), "install-oldest")},
+            {(python, install, runner) for python, _check, install, runner, _machine in legs},
+            {
+                ("3.12", "install", "ubuntu-latest"),
+                (requires_python().removeprefix(">="), "install-oldest", "ubuntu-latest"),
+                ("3.12", "install", "ubuntu-24.04-arm"),
+            },
         )
         self.assertIn("run: make ${{ matrix.install }}", workflow)
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
