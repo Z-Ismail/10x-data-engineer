@@ -396,6 +396,9 @@ a real process, it refuses Unix sockets, datagram pairs, io_uring and the
 stream pairs work; and in the real sandbox a process with the network kept
 can no longer reach a socket file in a folder it is shown or an abstract
 socket outside, even with Landlock's scope off, and can without the filter.
+CI runs these tests, and the rest of the suite, on an x86_64 and an
+aarch64 runner, so each architecture's call numbers are checked by its own
+kernel.
 On other machines agents run without the filter, and `python -m
 tenx.engineer` says so in its sandbox line.
 
