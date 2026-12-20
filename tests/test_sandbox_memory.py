@@ -202,15 +202,22 @@ class DefaultSandboxSizesTest(unittest.TestCase):
             "; each of their temporary folders in memory holds at most 512 MiB;",
             sandbox.describe(),
         )
+        # The kernel holds them; the look does not.
+        self.assertIsNone(sandbox.watched_folder_size)
 
-    def test_unsized_on_an_older_bubblewrap_and_the_report_says_so(self):
+    def test_unsized_on_an_older_bubblewrap_held_by_the_look_and_the_report_says_so(self):
         sandbox = self.sandbox("    --tmpfs DEST                 Mount new tmpfs on DEST")
         self.assertIsNone(sandbox.memory_folder_size)
-        self.assertIn(
-            "; their temporary folders in memory are not size-limited (needs bubblewrap "
-            "0.7.0 or later, not setuid);",
-            sandbox.describe(),
-        )
+        with fake_memory(8 * GIB):
+            self.assertEqual(sandbox.watched_folder_size, 512 * 1024**2)
+            self.assertIn(
+                "; each of their temporary folders in memory is held to 512 MiB by a look "
+                "every half second, as this bubblewrap cannot size them (before 0.7.0, or "
+                "setuid);",
+                sandbox.describe(),
+            )
+        with fake_memory(2 * GIB):
+            self.assertEqual(sandbox.watched_folder_size, MEMORY_FOLDER_FLOOR)
         with tempfile.TemporaryDirectory() as work:
             arguments = sandbox.command(["true"], Mounts(workspace=Path(work)))
         self.assertNotIn("--size", arguments)

@@ -129,9 +129,9 @@ class RealScoutsTest(unittest.TestCase):
         self.looked = []
         real_look = engineer.over_limits
 
-        def look(root, memory, tasks, folders):
+        def look(root, memory, tasks, folders, folder_size):
             self.looked.append(memory)
-            return real_look(root, memory, tasks, folders)
+            return real_look(root, memory, tasks, folders, folder_size)
 
         self.claude.write_text(
             STAND_IN.format(python=sys.executable, write=write, wait=wait), encoding="utf-8"

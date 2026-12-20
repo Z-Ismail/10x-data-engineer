@@ -72,9 +72,9 @@ class RealComparisonAgentsTest(unittest.TestCase):
         looked = []
         real_look = engineer.over_limits
 
-        def look(root, memory, tasks, folders):
+        def look(root, memory, tasks, folders, folder_size):
             looked.append(memory)
-            return real_look(root, memory, tasks, folders)
+            return real_look(root, memory, tasks, folders, folder_size)
 
         with (
             mock.patch.object(engineer, "claude_sign_in", return_value=None),

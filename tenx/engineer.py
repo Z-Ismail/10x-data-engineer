@@ -496,8 +496,9 @@ def _run(
                 f"{command[0]} was not found; install Claude Code and sign in first"
             ) from error
         folders = sandbox.memory_folders() if isinstance(sandbox, Bubblewrap) else ()
+        folder_size = sandbox.watched_folder_size if isinstance(sandbox, Bubblewrap) else None
         try:
-            stopped = _watch(process, timeout, limits, folders, places, before)
+            stopped = _watch(process, timeout, limits, folders, places, before, folder_size)
             ran_for = time.monotonic() - began
         except subprocess.TimeoutExpired:
             _stop_group(process, STOP_GRACE_SECONDS)
@@ -558,15 +559,17 @@ def _watch(
     folders: tuple[Path, ...],
     places: tuple[Path, ...] = (),
     before: int = 0,
+    folder_size: int | None = None,
 ) -> str | None:
     """Wait for the agent to end, looking at its whole tree every ``LIMIT_CHECK_SECONDS``.
 
     None once it has ended; the limit it went over, said as a reason, if
     its processes hold more than the memory limit together, run more than
-    the task limit, or make too many files in the sandbox's in-memory
-    ``folders``, or if the folders it writes to (``places``, which took
-    ``before`` bytes when it started) grow past the disk limit or hold too
-    many files. Raises ``subprocess.TimeoutExpired`` at ``timeout``.
+    the task limit, make too many files in the sandbox's in-memory
+    ``folders`` or write more than ``folder_size`` bytes to one of them,
+    or if the folders it writes to (``places``, which took ``before``
+    bytes when it started) grow past the disk limit or hold too many
+    files. Raises ``subprocess.TimeoutExpired`` at ``timeout``.
     """
     deadline = time.monotonic() + timeout
     while True:
@@ -577,7 +580,7 @@ def _watch(
         except subprocess.TimeoutExpired:
             if left <= LIMIT_CHECK_SECONDS:
                 raise
-        over = over_limits(process.pid, limits.memory, limits.tasks, folders)
+        over = over_limits(process.pid, limits.memory, limits.tasks, folders, folder_size)
         if over is None and places and limits.disk is not None:
             over = over_disk(places, before, limits.disk, "its folders")
         if over is not None:

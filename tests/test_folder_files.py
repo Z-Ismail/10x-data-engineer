@@ -8,7 +8,7 @@ from unittest import mock
 
 from test_processes import FakeProc, rollup
 
-from tenx.processes import folder_files, tree_look, tree_usage
+from tenx.processes import folder_bytes, folder_files, tree_look, tree_usage
 
 
 class Counts:
@@ -74,6 +74,52 @@ class FolderFilesTest(unittest.TestCase):
         os.remove(self.proc / "self" / "ns" / "mnt")
         self.namespace(8, "mnt:[200]")
         self.assertEqual(self.count({8}, {"tmp": (10, 0)}), (0, []))
+
+
+class Blocks:
+    """os.statvfs answering ``(blocks, free)`` by the path's folder name, in 1 KiB fragments.
+
+    The preferred block size is given as 4 KiB, so a count read in it
+    rather than in fragments comes out four times too large.
+    """
+
+    def __init__(self, counts):
+        self.counts = counts
+
+    def __call__(self, path):
+        name = Path(path).name
+        if name not in self.counts:
+            raise FileNotFoundError(path)
+        blocks, free = self.counts[name]
+        return os.statvfs_result((4096, 1024, blocks, free, free, 100, 50, 50, 0, 255))
+
+
+class FolderBytesTest(unittest.TestCase):
+    FOLDERS = FolderFilesTest.FOLDERS
+    setUp = FolderFilesTest.setUp
+    namespace = FolderFilesTest.namespace
+
+    def used(self, pids, counts):
+        with mock.patch("tenx.processes.os.statvfs", Blocks(counts)):
+            return folder_bytes(pids, self.FOLDERS, self.proc)
+
+    def test_the_fullest_folder_in_bytes(self):
+        self.namespace(7, "mnt:[100]")
+        self.namespace(8, "mnt:[200]")
+        # /tmp and /var/tmp both answer as "tmp": 3,000 KiB used; /dev/shm 5,000; home 1.
+        counts = {"tmp": (8000, 5000), "shm": (8000, 3000), "me": (8000, 7999)}
+        self.assertEqual(self.used({7, 8}, counts), 5000 * 1024)
+
+    def test_not_the_folders_added_up(self):
+        self.namespace(8, "mnt:[200]")
+        counts = {"tmp": (10, 6), "shm": (10, 6), "me": (10, 6)}
+        self.assertEqual(self.used({8}, counts), 4 * 1024)
+
+    def test_nothing_when_no_process_is_inside_or_none_can_be_read(self):
+        self.namespace(7, "mnt:[100]")
+        self.assertEqual(self.used({7, 9}, {"tmp": (10, 0)}), 0)
+        self.namespace(8, "mnt:[200]")
+        self.assertEqual(self.used({8}, {}), 0)
 
 
 class TreeLookTest(unittest.TestCase):

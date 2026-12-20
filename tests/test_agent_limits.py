@@ -249,14 +249,14 @@ class WatchTest(unittest.TestCase):
     def test_the_tree_is_looked_at_while_the_agent_runs(self):
         looks = []
 
-        def look(root, memory, tasks, folders):
-            looks.append((memory, tasks, folders))
+        def look(root, memory, tasks, folders, folder_size):
+            looks.append((memory, tasks, folders, folder_size))
 
         with mock.patch.object(engineer, "over_limits", side_effect=look):
             agent, _ = self.agent("import time; time.sleep(1.6)", AgentLimits(GIB, 77))
         self.assertEqual(agent.report["subtype"], "success")
         self.assertGreaterEqual(len(looks), 2)
-        self.assertEqual(set(looks), {(GIB, 77, ())})
+        self.assertEqual(set(looks), {(GIB, 77, (), None)})
 
 
 @needs_sandbox
@@ -280,17 +280,19 @@ class SandboxedLimitsTest(WatchTest):
     def test_the_tree_is_looked_at_while_the_agent_runs(self):
         looks = []
 
-        def look(root, memory, tasks, folders):
-            looks.append((memory, tasks, folders))
+        def look(root, memory, tasks, folders, folder_size):
+            looks.append((memory, tasks, folders, folder_size))
 
         with mock.patch.object(engineer, "over_limits", side_effect=look):
             agent, _ = self.agent("import time; time.sleep(1.6)", AgentLimits(GIB, 77))
         self.assertEqual(agent.report["subtype"], "success")
         self.assertGreaterEqual(len(looks), 2)
-        # The sandbox's in-memory folders are counted too.
+        # The sandbox's in-memory folders are counted too, and where
+        # bubblewrap cannot size them, held to the figure by the look.
         self.assertEqual({look[:2] for look in looks}, {(GIB, 77)})
         self.assertIn(Path("/tmp"), looks[0][2])
         self.assertIn(Path("/dev/shm"), looks[0][2])
+        self.assertEqual({look[3] for look in looks}, {default_sandbox().watched_folder_size})
 
     def test_the_agent_runs_under_both_limits_in_its_own_namespace(self):
         code = (
