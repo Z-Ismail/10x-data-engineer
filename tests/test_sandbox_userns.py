@@ -183,6 +183,8 @@ class RealSandboxTest(unittest.TestCase):
             yield network, found
 
     def test_nothing_in_the_sandbox_can_make_a_user_namespace(self):
+        if not disables_userns(default_sandbox().executable):
+            self.skipTest("this bubblewrap cannot take the option (before 0.8.0, or setuid)")
         for network, found in self.run_probe(disable=True):
             self.assertEqual(found["unshare"], "No space left on device", network)
 

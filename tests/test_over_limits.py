@@ -19,6 +19,10 @@ def files(count):
     return mock.patch.object(gate, "folder_files", return_value=count)
 
 
+def used(count):
+    return mock.patch.object(gate, "folder_bytes", return_value=count)
+
+
 class OverLimitsTest(unittest.TestCase):
     def test_within_every_limit_there_is_no_reason(self):
         with look(4 * GIB, 1024), files(MEMORY_FOLDER_ENTRIES):
@@ -57,6 +61,24 @@ class OverLimitsTest(unittest.TestCase):
                 over_limits(7, GIB, 1024, FOLDERS),
                 "its processes held more than 1 GiB of memory together",
             )
+
+    def test_a_folder_past_its_size_is_named_with_the_size(self):
+        with look(0, 1), files(0), used(256 * 2**20 + 1) as read:
+            self.assertEqual(
+                over_limits(7, GIB, 1024, FOLDERS, 256 * 2**20),
+                "it wrote more than 256 MiB to a temporary folder in memory",
+            )
+        read.assert_called_once_with({7}, FOLDERS)
+
+    def test_a_folder_at_its_size_is_within_it(self):
+        with look(0, 1), files(0), used(256 * 2**20):
+            self.assertIsNone(over_limits(7, GIB, 1024, FOLDERS, 256 * 2**20))
+
+    def test_without_a_size_the_bytes_are_not_looked_at(self):
+        with look(0, 1), files(0), used(10 * GIB) as read:
+            self.assertIsNone(over_limits(7, GIB, 1024, FOLDERS))
+            self.assertIsNone(over_limits(7, GIB, 1024, (), 256 * 2**20))
+        read.assert_not_called()
 
     def test_the_tree_is_looked_at_once(self):
         with look(0, 1) as looked, files(0):

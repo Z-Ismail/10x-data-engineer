@@ -245,13 +245,28 @@ in all, after which a write fails with "No space left on device". `/dev`
 and every folder that only hides something (a hidden folder, `/run/user`,
 `/run` for the gate's builds, the system's socket folders) are read-only,
 so nothing can be written to them. The sizes need bubblewrap 0.7.0 or
-later, installed without setuid; with an older or setuid bubblewrap the
-covering folders are still read-only but the others are not sized, and the
-run's report says so ("not size-limited"). Empty files take no room in a
+later, installed without setuid. An older or setuid bubblewrap cannot size
+them (setuid bubblewrap refuses `--size`), and each would hold half the
+computer's memory; there the covering folders are still read-only, and the
+agents' and the gate's look every half second reads how much each writable
+folder holds (from the folder's own file system, through one of the
+sandbox's processes) and stops an agent or build once any one holds more
+than the size above ("it wrote more than ... to a temporary folder in
+memory"). The run's report says which applies. Empty files take no room in a
 folder's size but about 1 KiB each of the kernel's memory, so the gate also
 counts the files in a build's four writable folders every half second (from
 each folder's own file system, through one of the build's processes) and
 stops a build that has made more than 100,000 there together.
+
+With bubblewrap installed setuid, as some distributions install it, the
+sandbox works as described here, with three differences, all tested in CI
+(a test run with `/usr/bin/bwrap` made setuid, as an ordinary user):
+bubblewrap makes no user namespace, so the process limit is not set inside
+the sandbox and the half-second look is the only guard, as when run as
+root; the in-memory folders are held to their size by that look rather
+than by the kernel (above); and `--disable-userns` cannot be used, so on
+machines without the seccomp filter a process in the sandbox could make a
+namespace of its own.
 
 Nothing in the sandbox keeps a capability, even when you run as root:
 bubblewrap is started with `--cap-drop ALL`. Run as root, bubblewrap
@@ -523,8 +538,10 @@ What the sandbox does not cover yet:
   bubblewrap a build can take at most a quarter of the memory more through
   them, and up to 100,000 empty files between them, about 100 MiB of the
   kernel's memory, checked every half second; with bubblewrap before 0.7.0
-  or setuid they are not sized, so a hostile model can fill the memory
-  through them until the build is stopped. On machines other than x86_64
+  or setuid they are held to the same size by that half-second look, so a
+  model or agent can write past it by what it writes in half a second
+  (600 MiB took 0.2 s in a test) before it is stopped, at most the half of
+  the memory each such folder holds. On machines other than x86_64
   and aarch64, run as root or with bubblewrap before 0.8.0 or setuid, a
   process in the sandbox (an agent's command or a model in a build) can
   make a user namespace of its own and mount an unsized in-memory folder

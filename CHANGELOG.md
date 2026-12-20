@@ -6,6 +6,17 @@ Notable changes to this project.
 
 ### Changed
 
+- With bubblewrap installed setuid (or older than 0.7.0), which cannot
+  size the sandbox's in-memory folders, each of the home folder, `/tmp`,
+  `/var/tmp` and `/dev/shm` could hold half the computer's memory. The
+  half-second look at the agents and the gate's builds now reads how much
+  each holds and stops them once one holds more than a sized folder would
+  (a sixteenth of the memory, at least 256 MiB); the run's report says
+  so. The tests now also run in CI with a setuid bubblewrap, where they
+  showed everything else working: such a bubblewrap makes no user
+  namespace, so the process limit is the half-second look's alone, as
+  when run as root.
+
 - The tests now also run on 64-bit Arm Linux (aarch64) in CI. The
   sandbox's seccomp filter has its own system call numbers there, which
   until now were checked only against the kernel's tables; the whole

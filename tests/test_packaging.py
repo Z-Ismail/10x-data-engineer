@@ -114,10 +114,15 @@ def floor_of(requirement: str) -> tuple[str, str | None]:
 
 def ci_test_legs() -> list[tuple[str, str, str, str, str]]:
     """CI's test legs as (python, check, install, runner, machine), as the workflow names them."""
+    return [leg[:5] for leg in ci_test_legs_with_bwrap()]
+
+
+def ci_test_legs_with_bwrap() -> list[tuple[str, str, str, str, str, str]]:
+    """CI's test legs as (python, check, install, runner, machine, bwrap)."""
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     return re.findall(
         r'- python: "(3\.\d+)"\n\s+check: (.+)\n\s+install: (\S+)\n'
-        r"\s+runner: (\S+)\n\s+machine: (\S+)\n",
+        r"\s+runner: (\S+)\n\s+machine: (\S+)\n\s+bwrap: (\S+)\n",
         workflow,
     )
 
@@ -128,7 +133,7 @@ class MachineLegTest(unittest.TestCase):
     def test_each_leg_names_the_machine_its_runner_is(self):
         machines = {"ubuntu-latest": "x86_64", "ubuntu-24.04-arm": "aarch64"}
         legs = ci_test_legs()
-        self.assertEqual(len(legs), 3)
+        self.assertEqual(len(legs), 4)
         for _python, check, _install, runner, machine in legs:
             with self.subTest(check):
                 self.assertEqual(machines.get(runner), machine)
@@ -147,6 +152,28 @@ class MachineLegTest(unittest.TestCase):
         )
         self.assertIn("runs-on: ${{ matrix.runner }}", workflow)
         self.assertIn("TENX_REQUIRE_MACHINE: ${{ matrix.machine }}", workflow)
+
+    def test_one_leg_runs_the_whole_suite_with_setuid_bubblewrap(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        legs = ci_test_legs_with_bwrap()
+        self.assertEqual(
+            [leg for leg in legs if leg[5] != "plain"],
+            [
+                (
+                    "3.12",
+                    "test with setuid bubblewrap",
+                    "install",
+                    "ubuntu-latest",
+                    "x86_64",
+                    "setuid",
+                )
+            ],
+        )
+        self.assertIn(
+            "        if: matrix.bwrap == 'setuid'\n        run: sudo chmod u+s /usr/bin/bwrap\n",
+            workflow,
+        )
+        self.assertIn("TENX_REQUIRE_BWRAP: ${{ matrix.bwrap }}", workflow)
 
 
 class DependencyFloorTest(unittest.TestCase):
