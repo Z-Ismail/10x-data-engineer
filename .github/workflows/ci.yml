@@ -16,10 +16,11 @@ jobs:
   test:
     # The whole suite on the main Python with the newest dependencies; on
     # the oldest Python the package supports (requires-python) with the
-    # oldest version of each dependency that pyproject.toml allows; and on
-    # 64-bit Arm, where the sandbox's filter has its own call numbers. The
-    # main one keeps the check's name. Each leg names its machine, and the
-    # suite fails if it runs anywhere else.
+    # oldest version of each dependency that pyproject.toml allows; on
+    # 64-bit Arm, where the sandbox's filter has its own call numbers; and
+    # with bubblewrap installed setuid, as some distributions install it.
+    # The main one keeps the check's name. Each leg names its machine and
+    # its bubblewrap, and the suite fails if either is not what it says.
     name: ${{ matrix.check }}
     strategy:
       fail-fast: false
@@ -30,16 +31,25 @@ jobs:
             install: install
             runner: ubuntu-latest
             machine: x86_64
+            bwrap: plain
           - python: "3.11"
             check: test on the oldest versions
             install: install-oldest
             runner: ubuntu-latest
             machine: x86_64
+            bwrap: plain
           - python: "3.12"
             check: test on arm64
             install: install
             runner: ubuntu-24.04-arm
             machine: aarch64
+            bwrap: plain
+          - python: "3.12"
+            check: test with setuid bubblewrap
+            install: install
+            runner: ubuntu-latest
+            machine: x86_64
+            bwrap: setuid
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -60,6 +70,11 @@ jobs:
             | sudo tee /etc/apparmor.d/bwrap
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
           bwrap --ro-bind / / --unshare-pid --die-with-parent true
+      - name: Make bubblewrap setuid
+        # Then it makes no user namespace and cannot size the folders it
+        # makes in memory; the tests below run as an ordinary user.
+        if: matrix.bwrap == 'setuid'
+        run: sudo chmod u+s /usr/bin/bwrap
       - name: Run tests
         # The sandbox tests fail here, rather than being skipped, if
         # bubblewrap cannot run. One module per process, four at a time on
@@ -67,6 +82,7 @@ jobs:
         env:
           TENX_REQUIRE_SANDBOX: "1"
           TENX_REQUIRE_MACHINE: ${{ matrix.machine }}
+          TENX_REQUIRE_BWRAP: ${{ matrix.bwrap }}
         run: make test-parallel
       - name: Run the root sandbox tests as root
         # The tests above run as an ordinary user, whose sandbox never has
