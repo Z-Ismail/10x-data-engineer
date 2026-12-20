@@ -677,6 +677,17 @@ class Bubblewrap:
         scratch = [path for path in (home, *self.scratch) if path.is_dir()]
         return (*dict.fromkeys(scratch), Path("/dev/shm"))
 
+    @property
+    def watched_folder_size(self) -> int | None:
+        """Bytes the runner's look holds each in-memory folder to; None where bubblewrap sizes them.
+
+        Where bubblewrap cannot size the folders (before 0.7.0, or setuid),
+        each would hold half the computer's memory, so the half-second look
+        at the agents and the gate's builds stops one that writes more than
+        the figure a sized folder would have to any one of them.
+        """
+        return memory_folder_size() if self.memory_folder_size is None else None
+
     def _sized(self) -> list[str]:
         """What sizes the next in-memory folder, where bubblewrap can."""
         if self.memory_folder_size is None:
@@ -743,9 +754,10 @@ class Bubblewrap:
             "or later)"
         )
         if self.memory_folder_size is None:
+            mib = memory_folder_size() // 1024**2
             memory = (
-                "their temporary folders in memory are not size-limited (needs bubblewrap "
-                "0.7.0 or later, not setuid)"
+                f"each of their temporary folders in memory is held to {mib} MiB by a look "
+                "every half second, as this bubblewrap cannot size them (before 0.7.0, or setuid)"
             )
         else:
             mib = self.memory_folder_size // 1024**2

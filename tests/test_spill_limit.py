@@ -42,11 +42,17 @@ SPILLING_MODEL = (
 
 
 def free_disk(free: int):
-    """Every disk reporting ``free`` bytes free to this process, whichever call reads it."""
+    """Every disk reporting ``free`` bytes free to this process, whichever call reads it.
+
+    A sandbox's in-memory folders, read through a process's root under
+    /proc, are not disks and are left as they are.
+    """
     real = os.statvfs
 
     def statvfs(path):
         found = real(path)
+        if Path(path).is_relative_to("/proc"):
+            return found
         blocks = free // found.f_frsize
         fields = list(found)
         # f_bfree and f_bavail; f_frsize stays the disk's own.

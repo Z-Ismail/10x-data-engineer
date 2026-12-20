@@ -11,7 +11,6 @@ TENX_REQUIRE_SANDBOX is set, as it is in CI; then it fails instead.
 """
 
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -20,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_gate_memory import needs_sandbox
+from test_gate_sandbox import own_user_namespace
 
 from tenx import engineer
 from tenx.engineer import AgentLimits, run_scouts
@@ -28,7 +28,6 @@ from tenx.ports import AgentRun
 from tenx.sandbox import Unisolated, default_sandbox
 
 MIB = 2**20
-ROOT = os.geteuid() == 0
 # A stand-in for Claude Code started as a scout: it keeps the limits it runs
 # under in its folder, writes WRITE files of 1 MiB there, waits a little and
 # reports as Claude Code does.
@@ -130,9 +129,9 @@ class RealScoutsTest(unittest.TestCase):
         self.looked = []
         real_look = engineer.over_limits
 
-        def look(root, memory, tasks, folders):
+        def look(root, memory, tasks, folders, folder_size):
             self.looked.append(memory)
-            return real_look(root, memory, tasks, folders)
+            return real_look(root, memory, tasks, folders, folder_size)
 
         self.claude.write_text(
             STAND_IN.format(python=sys.executable, write=write, wait=wait), encoding="utf-8"
@@ -198,13 +197,13 @@ class SandboxedScoutsTest(RealScoutsTest):
 
     sandbox = staticmethod(default_sandbox)
 
-    def test_each_of_four_runs_under_a_quarter_of_the_tasks_unless_root(self):
+    def test_each_of_four_runs_under_a_quarter_of_the_tasks_in_its_own_namespace(self):
         inside = 1024 // 4 - SANDBOX_OWN_TASKS
         for outcome in self.scouts(4):
             with self.subTest(table=outcome.table):
                 tasks = self.limits(outcome.table)["RLIMIT_NPROC"]
-                # The kernel does not apply the task limit to root, which gets no namespace.
-                self.assertEqual(tasks == [inside, inside], not ROOT)
+                # Set only in a namespace of its own: bubblewrap run as root or setuid makes none.
+                self.assertEqual(tasks == [inside, inside], own_user_namespace())
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from unittest import mock
 from test_build_memory_watch import forker
 from test_build_task_watch import starter
 from test_gate_memory import needs_sandbox
+from test_gate_sandbox import own_user_namespace
 from test_gate_timeout import gone, running
 
 from tenx import engineer, gate
@@ -32,7 +33,6 @@ from tenx.sandbox import Mounts, Unisolated, default_sandbox, python_folders
 
 MIB = 2**20
 GIB = 2**30
-ROOT = os.geteuid() == 0
 PYTHON = os.path.normpath(os.path.abspath(sys.executable))
 # Reports the memory and file size limits it runs under, as Claude Code
 # reports its result.
@@ -249,14 +249,14 @@ class WatchTest(unittest.TestCase):
     def test_the_tree_is_looked_at_while_the_agent_runs(self):
         looks = []
 
-        def look(root, memory, tasks, folders):
-            looks.append((memory, tasks, folders))
+        def look(root, memory, tasks, folders, folder_size):
+            looks.append((memory, tasks, folders, folder_size))
 
         with mock.patch.object(engineer, "over_limits", side_effect=look):
             agent, _ = self.agent("import time; time.sleep(1.6)", AgentLimits(GIB, 77))
         self.assertEqual(agent.report["subtype"], "success")
         self.assertGreaterEqual(len(looks), 2)
-        self.assertEqual(set(looks), {(GIB, 77, ())})
+        self.assertEqual(set(looks), {(GIB, 77, (), None)})
 
 
 @needs_sandbox
@@ -280,19 +280,21 @@ class SandboxedLimitsTest(WatchTest):
     def test_the_tree_is_looked_at_while_the_agent_runs(self):
         looks = []
 
-        def look(root, memory, tasks, folders):
-            looks.append((memory, tasks, folders))
+        def look(root, memory, tasks, folders, folder_size):
+            looks.append((memory, tasks, folders, folder_size))
 
         with mock.patch.object(engineer, "over_limits", side_effect=look):
             agent, _ = self.agent("import time; time.sleep(1.6)", AgentLimits(GIB, 77))
         self.assertEqual(agent.report["subtype"], "success")
         self.assertGreaterEqual(len(looks), 2)
-        # The sandbox's in-memory folders are counted too.
+        # The sandbox's in-memory folders are counted too, and where
+        # bubblewrap cannot size them, held to the figure by the look.
         self.assertEqual({look[:2] for look in looks}, {(GIB, 77)})
         self.assertIn(Path("/tmp"), looks[0][2])
         self.assertIn(Path("/dev/shm"), looks[0][2])
+        self.assertEqual({look[3] for look in looks}, {default_sandbox().watched_folder_size})
 
-    def test_the_agent_runs_under_both_limits_unless_root(self):
+    def test_the_agent_runs_under_both_limits_in_its_own_namespace(self):
         code = (
             "import json, resource; "
             "print(json.dumps({'subtype': 'success', 'limits': "
@@ -311,25 +313,25 @@ class SandboxedLimitsTest(WatchTest):
         data, tasks = agent.report["limits"]
         self.assertEqual(data, [4 * GIB, 4 * GIB])
         inside = 200 - SANDBOX_OWN_TASKS
-        # The kernel does not apply the task limit to root, which gets no namespace.
-        self.assertEqual(tasks == [inside, inside], not ROOT)
+        # Set only in a namespace of its own: bubblewrap run as root or setuid makes none.
+        self.assertEqual(tasks == [inside, inside], own_user_namespace())
 
     def test_too_many_processes_and_threads_are_stopped(self):
         code = starter(self.token, processes=10, threads=40)
         agent, took = self.agent(code, AgentLimits(4 * GIB, 40))
         self.assertLess(took, 30)
-        if ROOT:
+        if not own_user_namespace():
             self.assertEqual(agent.stopped, "it ran more than 40 processes and threads at once")
         else:
             # The limit inside the namespace refuses a thread before the look.
             self.assertEqual((agent.stopped, agent.report, agent.exit_code), ("", None, 3))
         self.assertTrue(gone(self.token))
 
-    def test_a_fork_past_the_limit_fails_inside_the_agent_unless_root(self):
+    def test_a_fork_past_the_limit_fails_inside_the_agent_in_its_own_namespace(self):
         code = starter(self.token, processes=60, leave=True)
         agent, took = self.agent(code, AgentLimits(4 * GIB, 40))
         self.assertLess(took, 30)
-        if ROOT:
+        if not own_user_namespace():
             self.assertEqual(agent.stopped, "it ran more than 40 processes and threads at once")
         else:
             # Refused inside, where the agent is told; it ends without a report.

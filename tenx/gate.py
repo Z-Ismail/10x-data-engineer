@@ -113,7 +113,7 @@ from pathlib import Path
 
 import duckdb
 
-from tenx.processes import alive, end_tree, folder_files, tree_look
+from tenx.processes import alive, end_tree, folder_bytes, folder_files, tree_look
 from tenx.profile import (
     ProfileError,
     discover,
@@ -1398,6 +1398,7 @@ def build_project(
         workdir,
         tasks,
         sandbox.memory_folders() if isinstance(sandbox, Bubblewrap) else (),
+        sandbox.watched_folder_size if isinstance(sandbox, Bubblewrap) else None,
     )
     run_results = None
     results_file = target / "run_results.json"
@@ -1507,6 +1508,7 @@ def _build(
     workspace: Path | None = None,
     tasks: int | None = None,
     memory_folders: tuple[Path, ...] = (),
+    folder_size: int | None = None,
 ) -> tuple[int | None, str]:
     """Run a build in its own process group; stop the group at the end.
 
@@ -1525,7 +1527,8 @@ def _build(
     together is stopped. With ``memory_folders`` (the sandbox's writable
     in-memory folders, as the build sees them) and either limit, a build
     that makes more than ``MEMORY_FOLDER_ENTRIES`` files in them together
-    is stopped.
+    is stopped, and with ``folder_size`` too, one that writes more than
+    that many bytes to any one of them.
     """
     if memory is not None:
         command = limited(command, memory, disk)
@@ -1553,7 +1556,7 @@ def _build(
                 except subprocess.TimeoutExpired:
                     if not watch:
                         continue
-                    over = over_limits(process.pid, memory, tasks, memory_folders)
+                    over = over_limits(process.pid, memory, tasks, memory_folders, folder_size)
                     if over is not None:
                         stop = f"the gate stopped the build: {over}"
                         break
@@ -1587,13 +1590,16 @@ def over_limits(
     memory: int | None,
     tasks: int | None,
     memory_folders: tuple[Path, ...] = (),
+    folder_size: int | None = None,
 ) -> str | None:
     """Which limit ``root``'s whole tree is over now, said as a reason; None if none.
 
     The memory its processes hold together (``memory`` bytes), the
-    processes and threads it runs at once (``tasks``), and the files it
-    has made in a sandbox's in-memory folders (``memory_folders``, as the
-    sandbox sees them). A limit given as None is not looked at.
+    processes and threads it runs at once (``tasks``), the files it has
+    made in a sandbox's in-memory folders (``memory_folders``, as the
+    sandbox sees them) and, where the sandbox could not size those folders
+    itself, the bytes any one of them holds (``folder_size``). A limit
+    given as None is not looked at.
     """
     held, running, pids = tree_look(root)
     if memory is not None and held > memory:
@@ -1604,6 +1610,12 @@ def over_limits(
         return (
             f"it made more than {MEMORY_FOLDER_ENTRIES:,} files in its temporary folders in memory"
         )
+    if (
+        memory_folders
+        and folder_size is not None
+        and folder_bytes(pids, memory_folders) > folder_size
+    ):
+        return f"it wrote more than {size_text(folder_size)} to a temporary folder in memory"
     return None
 
 

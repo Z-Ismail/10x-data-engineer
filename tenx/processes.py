@@ -181,26 +181,45 @@ def folder_files(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -
     in another mount namespace, and for a folder whose count cannot be read
     or that has no limit on its entries.
     """
+    return sum(
+        max(0, found.f_files - found.f_ffree - 1)
+        for found in _folder_stats(pids, folders, proc)
+        if found.f_files
+    )
+
+
+def folder_bytes(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -> int:
+    """The most bytes any one of a sandbox's in-memory ``folders`` holds.
+
+    Reached as ``folder_files`` reaches them, and read from each file
+    system's own count of used blocks. 0 when no process of ``pids`` is in
+    another mount namespace.
+    """
+    used = [
+        (found.f_blocks - found.f_bfree) * found.f_frsize
+        for found in _folder_stats(pids, folders, proc)
+    ]
+    return max(used, default=0)
+
+
+def _folder_stats(pids: set[int], folders: tuple[Path, ...], proc: Path):
+    """``statvfs`` of each of ``folders`` as the first of ``pids`` in another mount namespace sees it."""
     try:
         own = os.readlink(proc / "self" / "ns" / "mnt")
     except OSError:
-        return 0
+        return
     for pid in sorted(pids):
         try:
             if os.readlink(proc / str(pid) / "ns" / "mnt") == own:
                 continue
         except OSError:
             continue
-        total = 0
         for folder in folders:
             try:
-                found = os.statvfs(proc / str(pid) / "root" / folder.relative_to("/"))
+                yield os.statvfs(proc / str(pid) / "root" / folder.relative_to("/"))
             except (OSError, ValueError):
                 continue
-            if found.f_files:
-                total += max(0, found.f_files - found.f_ffree - 1)
-        return total
-    return 0
+        return
 
 
 def _numbered(proc: Path) -> list[str]:

@@ -155,7 +155,7 @@ your environment through `env_var`. It has no network and sees none of the
 system's sockets, on x86_64 and aarch64 cannot open a Unix socket (so a dbt
 Python model cannot reach a socket file in a folder it is shown), and dbt
 does not load a `.env` file for it (sandboxed or not). Its temporary folders, which are held in
-memory, are size-limited where bubblewrap allows it, and every folder that only hides something is
+memory, are size-limited (by bubblewrap where it allows it, otherwise by a look every half second), and every folder that only hides something is
 read-only. The agents keep the network but not the system's sockets, except
 those that answer name lookups, and on x86_64 and aarch64 they cannot
 open a Unix socket at all. Where no sandbox can be

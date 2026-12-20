@@ -1,18 +1,26 @@
-"""The suite runs on the machine it was meant to, and the sandbox's filter exists there.
+"""The suite runs on the machine and with the bubblewrap it was meant to.
 
 The tests that install the filter in real processes skip on a machine that
 has none, so a run on an unexpected machine would pass without testing it.
 Setting ``TENX_REQUIRE_MACHINE`` (as CI does for each leg) makes this module
 fail instead: the machine must be the one named, and must have a filter.
+Likewise ``TENX_REQUIRE_BWRAP`` (``plain`` or ``setuid``): the bubblewrap
+the sandbox uses must be installed that way, so a leg meant to test a
+setuid one cannot pass on an ordinary one.
 """
 
 import os
 import platform
+import stat
+import tempfile
 import unittest
+from pathlib import Path
+from shutil import which
 
 from tenx.seccomp import unix_socket_filter
 
 REQUIRE = "TENX_REQUIRE_MACHINE"
+REQUIRE_BWRAP = "TENX_REQUIRE_BWRAP"
 
 
 def problems(required: str, machine: str) -> list[str]:
@@ -23,6 +31,18 @@ def problems(required: str, machine: str) -> list[str]:
     if unix_socket_filter(machine) is None:
         found.append(f"the sandbox has no Unix socket filter for {machine}")
     return found
+
+
+def bwrap_problems(required: str, executable: str | None) -> list[str]:
+    """Why ``executable`` is not the bubblewrap ``required`` asks for; empty if it is."""
+    if required not in ("plain", "setuid"):
+        return [f"{REQUIRE_BWRAP} is {required!r}, not plain or setuid"]
+    if executable is None:
+        return ["no bubblewrap (bwrap) was found"]
+    setuid = bool(os.stat(executable).st_mode & stat.S_ISUID)
+    if setuid != (required == "setuid"):
+        return [f"bubblewrap at {executable} is {'' if setuid else 'not '}setuid"]
+    return []
 
 
 class ProblemsTest(unittest.TestCase):
@@ -48,12 +68,47 @@ class ProblemsTest(unittest.TestCase):
         )
 
 
+class BwrapProblemsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.bwrap = Path(tmp.name) / "bwrap"
+        self.bwrap.write_text("", encoding="utf-8")
+        self.bwrap.chmod(0o755)
+
+    def test_an_ordinary_bubblewrap_is_plain(self):
+        self.assertEqual(bwrap_problems("plain", str(self.bwrap)), [])
+        self.assertEqual(
+            bwrap_problems("setuid", str(self.bwrap)), [f"bubblewrap at {self.bwrap} is not setuid"]
+        )
+
+    def test_a_setuid_bubblewrap_is_setuid(self):
+        self.bwrap.chmod(0o4755)
+        self.assertEqual(bwrap_problems("setuid", str(self.bwrap)), [])
+        self.assertEqual(
+            bwrap_problems("plain", str(self.bwrap)), [f"bubblewrap at {self.bwrap} is setuid"]
+        )
+
+    def test_a_missing_bubblewrap_or_another_word_is_named(self):
+        self.assertEqual(bwrap_problems("setuid", None), ["no bubblewrap (bwrap) was found"])
+        self.assertEqual(
+            bwrap_problems("suid", str(self.bwrap)),
+            [f"{REQUIRE_BWRAP} is 'suid', not plain or setuid"],
+        )
+
+
 class MachineTest(unittest.TestCase):
     def test_the_suite_runs_on_the_machine_asked_for(self):
         required = os.environ.get(REQUIRE)
         if not required:
             self.skipTest(f"{REQUIRE} is not set")
         self.assertEqual(problems(required, platform.machine()), [])
+
+    def test_the_suite_runs_with_the_bubblewrap_asked_for(self):
+        required = os.environ.get(REQUIRE_BWRAP)
+        if not required:
+            self.skipTest(f"{REQUIRE_BWRAP} is not set")
+        self.assertEqual(bwrap_problems(required, which("bwrap")), [])
 
 
 if __name__ == "__main__":

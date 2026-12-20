@@ -24,13 +24,13 @@ from unittest import mock
 
 from test_build_task_watch import STOPPED, TASKS, starter
 from test_gate_memory import needs_sandbox
+from test_gate_sandbox import own_user_namespace
 from test_gate_timeout import gone, running
 
 from tenx import gate
 from tenx.gate import SANDBOX_OWN_TASKS, TASK_LIMITER, _build, task_limited
 from tenx.sandbox import Mounts, Unisolated, default_sandbox
 
-ROOT = os.geteuid() == 0
 LIMITS = "import resource; print(*resource.getrlimit(resource.RLIMIT_NPROC))"
 
 
@@ -106,11 +106,11 @@ class SandboxedLimitTest(unittest.TestCase):
         command = default_sandbox().command(command, Mounts(workspace=self.root, network=False))
         return _build(command, self.root, dict(os.environ), 120, tasks=TASKS)
 
-    def test_the_build_has_the_limit_unless_run_as_root(self):
+    def test_the_build_has_the_limit_in_its_own_namespace(self):
         code, output = self.build(LIMITS)
         self.assertEqual(code, 0)
         inside = TASKS - SANDBOX_OWN_TASKS
-        if ROOT:
+        if not own_user_namespace():
             self.assertNotEqual(output, f"{inside} {inside}\n")
         else:
             self.assertEqual(output, f"{inside} {inside}\n")
@@ -119,7 +119,7 @@ class SandboxedLimitTest(unittest.TestCase):
         started = time.monotonic()
         code, output = self.build(starter(self.token, processes=60, leave=True))
         self.assertLess(time.monotonic() - started, 30)
-        if ROOT:
+        if not own_user_namespace():
             self.assertIsNone(code)
             self.assertTrue(output.endswith(STOPPED), output)
         else:

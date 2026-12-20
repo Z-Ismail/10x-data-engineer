@@ -9,13 +9,13 @@ Skipped where bubblewrap cannot run, unless TENX_REQUIRE_SANDBOX is set, as
 it is in CI; then they fail instead.
 """
 
-import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 from test_gate_memory import DECLARATION, PROJECT, needs_sandbox
+from test_gate_sandbox import own_user_namespace
 
 from demo.generate import generate
 from tenx.gate import FAIL, build_project, check_build, load_declaration
@@ -67,7 +67,7 @@ class RealBuildTest(unittest.TestCase):
         code, run_results, output = self.build(200)
         results, _ = check_build(code, run_results, load_declaration(DECLARATION), output)
         self.assertEqual((results[0].subject, results[0].status), ("project", FAIL))
-        if os.geteuid() == 0:
+        if not own_user_namespace():
             self.assertIsNone(code)
             self.assertEqual(
                 results[0].detail.splitlines()[-1],
