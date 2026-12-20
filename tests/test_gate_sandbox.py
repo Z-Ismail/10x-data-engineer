@@ -13,11 +13,13 @@ Skipped where bubblewrap cannot run, unless TENX_REQUIRE_SANDBOX is set, as
 it is in CI; then they fail instead.
 """
 
+import functools
 import io
 import json
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -39,7 +41,7 @@ from tenx.gate import (
     passed,
     run_gate,
 )
-from tenx.sandbox import Bubblewrap, SandboxError, Unisolated, default_sandbox
+from tenx.sandbox import Bubblewrap, Mounts, SandboxError, Unisolated, default_sandbox
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROJECT = FIXTURES / "demo_project"
@@ -72,6 +74,23 @@ def needs_sandbox(test_class):
     if SANDBOX_PROBLEM and not os.environ.get("TENX_REQUIRE_SANDBOX"):
         return unittest.skip(f"no working sandbox: {SANDBOX_PROBLEM}")(test_class)
     return test_class
+
+
+@functools.cache
+def own_user_namespace() -> bool:
+    """Whether a command in the default sandbox runs in a user namespace of its own.
+
+    Asked of the sandbox itself, by comparing the namespace a command in it
+    is in with this process's: bubblewrap makes none when run as root or
+    installed setuid, and the process limit set inside a build applies only
+    in one.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        command = default_sandbox().command(
+            ["readlink", "/proc/self/ns/user"], Mounts(workspace=Path(folder), network=False)
+        )
+        found = subprocess.run(command, capture_output=True, text=True, timeout=60, check=True)
+    return found.stdout.strip() != os.readlink("/proc/self/ns/user")
 
 
 # Paths are filled in per test. The model records what it managed in a

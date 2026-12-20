@@ -23,6 +23,7 @@ from unittest import mock
 from test_build_memory_watch import forker
 from test_build_task_watch import starter
 from test_gate_memory import needs_sandbox
+from test_gate_sandbox import own_user_namespace
 from test_gate_timeout import gone, running
 
 from tenx import engineer, gate
@@ -32,7 +33,6 @@ from tenx.sandbox import Mounts, Unisolated, default_sandbox, python_folders
 
 MIB = 2**20
 GIB = 2**30
-ROOT = os.geteuid() == 0
 PYTHON = os.path.normpath(os.path.abspath(sys.executable))
 # Reports the memory and file size limits it runs under, as Claude Code
 # reports its result.
@@ -292,7 +292,7 @@ class SandboxedLimitsTest(WatchTest):
         self.assertIn(Path("/tmp"), looks[0][2])
         self.assertIn(Path("/dev/shm"), looks[0][2])
 
-    def test_the_agent_runs_under_both_limits_unless_root(self):
+    def test_the_agent_runs_under_both_limits_in_its_own_namespace(self):
         code = (
             "import json, resource; "
             "print(json.dumps({'subtype': 'success', 'limits': "
@@ -311,25 +311,25 @@ class SandboxedLimitsTest(WatchTest):
         data, tasks = agent.report["limits"]
         self.assertEqual(data, [4 * GIB, 4 * GIB])
         inside = 200 - SANDBOX_OWN_TASKS
-        # The kernel does not apply the task limit to root, which gets no namespace.
-        self.assertEqual(tasks == [inside, inside], not ROOT)
+        # Set only in a namespace of its own: bubblewrap run as root or setuid makes none.
+        self.assertEqual(tasks == [inside, inside], own_user_namespace())
 
     def test_too_many_processes_and_threads_are_stopped(self):
         code = starter(self.token, processes=10, threads=40)
         agent, took = self.agent(code, AgentLimits(4 * GIB, 40))
         self.assertLess(took, 30)
-        if ROOT:
+        if not own_user_namespace():
             self.assertEqual(agent.stopped, "it ran more than 40 processes and threads at once")
         else:
             # The limit inside the namespace refuses a thread before the look.
             self.assertEqual((agent.stopped, agent.report, agent.exit_code), ("", None, 3))
         self.assertTrue(gone(self.token))
 
-    def test_a_fork_past_the_limit_fails_inside_the_agent_unless_root(self):
+    def test_a_fork_past_the_limit_fails_inside_the_agent_in_its_own_namespace(self):
         code = starter(self.token, processes=60, leave=True)
         agent, took = self.agent(code, AgentLimits(4 * GIB, 40))
         self.assertLess(took, 30)
-        if ROOT:
+        if not own_user_namespace():
             self.assertEqual(agent.stopped, "it ran more than 40 processes and threads at once")
         else:
             # Refused inside, where the agent is told; it ends without a report.

@@ -149,6 +149,8 @@ class RealSandboxTest(unittest.TestCase):
         return json.loads((work / "found.json").read_text(encoding="utf-8"))
 
     def test_writable_folders_are_full_at_their_size_and_covers_are_read_only(self):
+        if not sizes_folders(default_sandbox().executable):
+            self.skipTest("this bubblewrap cannot size folders (before 0.7.0, or setuid)")
         found = self.run_probe(8 * 1024**2)
         for folder in list(found)[:4]:
             self.assertEqual(found[folder], "ENOSPC", folder)
