@@ -256,7 +256,10 @@ memory"). The run's report says which applies. Empty files take no room in a
 folder's size but about 1 KiB each of the kernel's memory, so the gate also
 counts the files in a build's four writable folders every half second (from
 each folder's own file system, through one of the build's processes) and
-stops a build that has made more than 100,000 there together.
+stops a build that has made more than 100,000 there together. While
+bubblewrap is still setting a sandbox up, its process sees the computer's
+own folders at those paths; the look tells them apart by the device they
+are on and leaves them out.
 
 With bubblewrap installed setuid, as some distributions install it, the
 sandbox works as described here, with three differences, all tested in CI
