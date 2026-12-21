@@ -35,6 +35,11 @@ Notable changes to this project.
 
 ### Fixed
 
+- An agent or a gate build could be stopped for making "more than 100,000
+  files in its temporary folders in memory" before it had started: when
+  bubblewrap was slow to set the sandbox up, the half-second look read
+  the computer's own `/tmp` and home folder through it. Folders that are
+  still the computer's are now left out.
 - A virtual environment made by uv with a Python uv installed could not
   run in the sandbox: uv points the environment's python at a link named
   for the minor version under the home folder, which the sandbox empties,
