@@ -178,8 +178,9 @@ def folder_files(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -
     another mount namespace than this process, and each one's count of
     used file entries is read from the file system itself, not by walking
     it. The folder itself is not counted. 0 when no process of ``pids`` is
-    in another mount namespace, and for a folder whose count cannot be read
-    or that has no limit on its entries.
+    in another mount namespace, and for a folder whose count cannot be
+    read, that has no limit on its entries, or that is still the
+    computer's own because the sandbox is being set up.
     """
     return sum(
         max(0, found.f_files - found.f_ffree - 1)
@@ -193,7 +194,7 @@ def folder_bytes(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -
 
     Reached as ``folder_files`` reaches them, and read from each file
     system's own count of used blocks. 0 when no process of ``pids`` is in
-    another mount namespace.
+    another mount namespace, or while the sandbox is being set up.
     """
     used = [
         (found.f_blocks - found.f_bfree) * found.f_frsize
@@ -203,7 +204,15 @@ def folder_bytes(pids: set[int], folders: tuple[Path, ...], proc: Path = PROC) -
 
 
 def _folder_stats(pids: set[int], folders: tuple[Path, ...], proc: Path):
-    """``statvfs`` of each of ``folders`` as the first of ``pids`` in another mount namespace sees it."""
+    """``statvfs`` of each of ``folders`` as the first of ``pids`` in another mount namespace sees it.
+
+    While bubblewrap sets a sandbox up, its process is in the new mount
+    namespace but still has the computer's own root, so a folder on the
+    same device as this process finds at its path is the computer's, not
+    the sandbox's, and is passed over. The device is read first: a path
+    can turn from the computer's folder into the sandbox's between the two
+    reads, never back.
+    """
     try:
         own = os.readlink(proc / "self" / "ns" / "mnt")
     except OSError:
@@ -216,10 +225,22 @@ def _folder_stats(pids: set[int], folders: tuple[Path, ...], proc: Path):
             continue
         for folder in folders:
             try:
-                yield os.statvfs(proc / str(pid) / "root" / folder.relative_to("/"))
+                seen = proc / str(pid) / "root" / folder.relative_to("/")
+                device = _device(seen)
+                if device is None or device == _device(folder):
+                    continue
+                yield os.statvfs(seen)
             except (OSError, ValueError):
                 continue
         return
+
+
+def _device(path: Path) -> int | None:
+    """The number of the device ``path`` is on; None when it cannot be read."""
+    try:
+        return os.stat(path).st_dev
+    except OSError:
+        return None
 
 
 def _numbered(proc: Path) -> list[str]:
