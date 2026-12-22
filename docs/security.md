@@ -259,7 +259,9 @@ each folder's own file system, through one of the build's processes) and
 stops a build that has made more than 100,000 there together. While
 bubblewrap is still setting a sandbox up, its process sees the computer's
 own folders at those paths; the look tells them apart by the device they
-are on and leaves them out.
+are on and leaves them out. A folder the sandbox empties that is a link on the
+computer, such as a `/var/tmp` that leads to `/tmp`, is emptied where the
+link leads; the link then leads to the empty folder inside the sandbox.
 
 With bubblewrap installed setuid, as some distributions install it, the
 sandbox works as described here, with three differences, all tested in CI
