@@ -140,9 +140,11 @@ class BubblewrapCommandTest(unittest.TestCase):
         arguments = self.sandbox.command(["claude", "-p", "x"], self.mounts())
         self.assertEqual(arguments[0], "bwrap")
         self.assertEqual(arguments[arguments.index("--") + 1 :], ["claude", "-p", "x"])
-        scratch = [("--tmpfs", path) for path in ("/tmp", "/var/tmp", "/run/user")]
-        scratch = [mount for mount in scratch if Path(mount[1]).is_dir()]
-        user = [("--remount-ro", "/run/user")] if Path("/run/user").is_dir() else []
+        # Named where they really are: on some computers /var/tmp leads to /tmp.
+        real = {path: str(Path(path).resolve()) for path in ("/tmp", "/var/tmp", "/run/user")}
+        found = dict.fromkeys(real[path] for path in real if Path(path).is_dir())
+        scratch = [("--tmpfs", path) for path in found]
+        user = [("--remount-ro", real["/run/user"])] if Path("/run/user").is_dir() else []
         # Shallowest first, so that a deeper folder is hidden on top of its parent;
         # then the folders put back, also shallowest first.
         self.assertEqual(

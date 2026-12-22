@@ -35,6 +35,13 @@ Notable changes to this project.
 
 ### Fixed
 
+- On a computer whose `/var/tmp` (or `/tmp`, or another folder the
+  sandbox empties) is a link to an absolute path, every sandboxed run was
+  refused at start-up with a message about AppArmor: bubblewrap cannot
+  mount over such a link. The half-second look also read such a folder
+  through the link from the computer's own root, so files made there were
+  not counted. Each such folder is now emptied, and looked at, where the
+  link leads.
 - An agent or a gate build could be stopped for making "more than 100,000
   files in its temporary folders in memory" before it had started: when
   bubblewrap was slow to set the sandbox up, the half-second look read

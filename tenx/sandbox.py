@@ -579,10 +579,12 @@ class Bubblewrap:
         hidden = [Path(path).resolve() for path in mounts.hidden]
         # Hidden folders are replaced by empty ones; files are dealt with last.
         # Programs may write to the scratch folders; the others only cover.
-        scratch = [Path(self.home).resolve(), *self.scratch]
-        covers = list(self.covered)
-        if not mounts.network:
-            covers.append(SOCKETS_FOLDER)
+        # Each is emptied where it really is: bubblewrap cannot mount over a
+        # link to an absolute path, and the link itself, left in the
+        # read-only root, then leads to the empty folder.
+        scratch = self._resolved((self.home, *self.scratch))
+        covers = [*self.covered, *([] if mounts.network else [SOCKETS_FOLDER])]
+        covers = [path for path in self._resolved(covers) if path not in scratch]
         kept_apart = scratch + covers
         masks = kept_apart + [path for path in hidden if path.is_dir()]
         masks = sorted({path for path in masks if path.is_dir()}, key=_order)
@@ -671,11 +673,18 @@ class Bubblewrap:
         """The in-memory folders a command may write to, as it sees them.
 
         Each is a file system of its own that bubblewrap makes empty: the
-        home folder, each scratch folder that exists, and /dev/shm.
+        home folder, each scratch folder that exists, and /dev/shm. Each is
+        named where it really is, as the sandbox empties it, so that the
+        look reads it through the sandbox's root rather than the computer's
+        (an absolute link under /proc/<pid>/root leads to the computer's).
         """
-        home = Path(self.home).resolve()
-        scratch = [path for path in (home, *self.scratch) if path.is_dir()]
-        return (*dict.fromkeys(scratch), Path("/dev/shm"))
+        scratch = self._resolved((self.home, *self.scratch))
+        return (*[path for path in scratch if path.is_dir()], Path("/dev/shm"))
+
+    @staticmethod
+    def _resolved(paths) -> list[Path]:
+        """``paths`` with every link on the way followed, each named once."""
+        return list(dict.fromkeys(Path(path).resolve() for path in paths))
 
     @property
     def watched_folder_size(self) -> int | None:
