@@ -69,7 +69,8 @@ class FolderWatchTest(unittest.TestCase):
         self.work.mkdir()
         home.mkdir()
         self.sandbox = replace(default_sandbox(), home=home)
-        self.folders = ["/tmp", "/var/tmp", "/dev/shm", str(home)]
+        # Three or four: on some computers /var/tmp leads to /tmp.
+        self.folders = [str(path) for path in self.sandbox.memory_folders()]
         self.token = f"tenx-test-{uuid.uuid4().hex}"
         self.addCleanup(self.kill_leftovers)
 
@@ -100,7 +101,8 @@ class FolderWatchTest(unittest.TestCase):
         return result
 
     def test_many_files_across_the_folders_stop_the_build(self):
-        code, output = self.build(maker(self.token, self.folders, 60))
+        each = ENTRIES // len(self.folders) + 10
+        code, output = self.build(maker(self.token, self.folders, each))
         self.assertIsNone(code)
         self.assertTrue(output.endswith(STOPPED), output)
         self.assertTrue(gone(self.token))
@@ -111,7 +113,7 @@ class FolderWatchTest(unittest.TestCase):
         self.assertTrue(output.endswith(STOPPED), output)
 
     def test_a_build_under_the_limit_finishes(self):
-        # 4 x 30 = 120 files, and 5 more in the work folder, which do not count.
+        # At most 4 x 30 = 120 files, and 5 more in the work folder, which do not count.
         self.assertEqual(self.build(maker(self.token, self.folders, 30)), (0, "done\n"))
 
     def test_without_the_folders_nothing_is_counted(self):
@@ -144,7 +146,7 @@ class FolderWatchTest(unittest.TestCase):
                     found = entry.stat(follow_symlinks=False)
                     if entry.is_dir(follow_symlinks=False) and found.st_dev == device:
                         waiting.append(Path(entry.path))
-        self.assertGreaterEqual(walked, 4 * 7)
+        self.assertGreaterEqual(walked, len(self.folders) * 7)
         self.assertEqual(counted, walked)
 
 
