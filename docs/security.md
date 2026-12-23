@@ -230,9 +230,15 @@ link and opens nothing that is not a regular file; applying it is left to
 you.
 
 If bubblewrap is missing or cannot set up a sandbox, the runner refuses to
-start the agents and says how to install or allow it. On Ubuntu 24.04 and
-later, AppArmor allows bubblewrap to set up a sandbox only with a profile
-that permits it; [the CI workflow](../.github/workflows/ci.yml) shows one. On macOS and Windows
+start the agents, quotes bubblewrap's message and says what usually causes
+it. On Ubuntu 24.04 and later, AppArmor allows bubblewrap to set up a
+sandbox only with a profile that permits it; the refusal says so where
+that restriction is switched on (`kernel.apparmor_restrict_unprivileged_userns`
+is 1) and bubblewrap's message is one it gives, and
+[the CI workflow](../.github/workflows/ci.yml) shows a profile. Where user
+namespaces are switched off or used up, the refusal says that instead;
+other messages name the step that failed and are left to speak for
+themselves. On macOS and Windows
 there is no tested sandbox yet, so the runner refuses there too.
 `--unisolated` runs the agents without a sandbox; the run's report and
 `usage.json` then say so.

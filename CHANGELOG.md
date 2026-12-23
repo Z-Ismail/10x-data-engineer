@@ -35,6 +35,16 @@ Notable changes to this project.
 
 ### Fixed
 
+- When bubblewrap could not set up a sandbox, the refusal always ended
+  with advice about AppArmor, whatever had failed. The advice now follows
+  bubblewrap's own message: AppArmor is named for the two messages its
+  restriction on user namespaces gives, as the cause only where that
+  restriction is switched on, and with a profile to add; user namespaces
+  switched off or used up get their own advice; any other failure, such
+  as a folder bubblewrap cannot mount, is left to bubblewrap's message,
+  which names the step. With bubblewrap installed setuid, the refusal
+  could quote a second line saying only that its helper had gone; it now
+  quotes the helper's own message.
 - On a computer whose `/var/tmp` (or `/tmp`, or another folder the
   sandbox empties) is a link to an absolute path, every sandboxed run was
   refused at start-up with a message about AppArmor: bubblewrap cannot
