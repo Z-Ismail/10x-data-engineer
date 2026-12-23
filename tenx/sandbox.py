@@ -796,14 +796,58 @@ def check(sandbox: Bubblewrap) -> None:
     launcher, so a launcher that cannot run fails here. Each command fails
     if it was left any capability.
     """
-    _probe(
-        sandbox,
-        network=False,
-        hint="On Ubuntu 24.04 and later, AppArmor blocks it unless bubblewrap has a "
-        "profile that allows user namespaces",
-    )
+    _probe(sandbox, network=False, hint=None)
     if sandbox.launched:
         _probe(sandbox, network=True)
+
+
+# Ubuntu's switch for its AppArmor restriction on user namespaces: 1 when
+# unconfined programs such as bubblewrap may not use them without a profile.
+APPARMOR_RESTRICTION = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+APPARMOR_HINT = (
+    "AppArmor blocks it here (kernel.apparmor_restrict_unprivileged_userns is 1) "
+    "unless bubblewrap has a profile that allows user namespaces, as on Ubuntu "
+    "24.04 and later; add one in /etc/apparmor.d/bwrap, such as "
+    "'profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }', and reload AppArmor"
+)
+REFUSED_RIGHTS_HINT = (
+    "A security policy refused it rights inside its own user namespace; on Ubuntu "
+    "this is usually AppArmor's restriction on user namespaces, which a profile "
+    "for bubblewrap lifts"
+)
+NO_USER_NAMESPACES_HINT = (
+    "This computer does not let ordinary users make user namespaces, or has used "
+    "up its limit (user.max_user_namespaces; kernel.unprivileged_userns_clone on "
+    "Debian); allow them, or install bubblewrap setuid"
+)
+SETUP_HINT = "The message is bubblewrap's own and names the step that failed"
+# The end of what setuid bubblewrap's unprivileged half says when its
+# privileged half has already failed with a message of its own.
+LOST_HELPER = ("Can't read from privileged_op_socket", "Can't write to privileged_op_socket")
+# The start of each of bubblewrap's messages that a user namespace without
+# rights gives, and of those it gives when it cannot make one at all.
+REFUSED_RIGHTS = ("setting up uid map", "loopback:")
+NO_USER_NAMESPACES = ("No permissions to creat", "Creating new namespace failed")
+
+
+def setup_hint(reason: str, restriction: Path | None = None) -> str:
+    """What to tell the user after bubblewrap failed with ``reason``.
+
+    ``reason`` is bubblewrap's last line. AppArmor is named only where its
+    message says a user namespace was refused rights, and as the cause only
+    where the computer's switch says the restriction is on.
+    """
+    message = reason.removeprefix("bwrap: ")
+    if message.startswith(REFUSED_RIGHTS):
+        restriction = APPARMOR_RESTRICTION if restriction is None else restriction
+        try:
+            restricted = restriction.read_text(encoding="ascii").strip() == "1"
+        except (OSError, UnicodeDecodeError):
+            restricted = False
+        return APPARMOR_HINT if restricted else REFUSED_RIGHTS_HINT
+    if message.startswith(NO_USER_NAMESPACES):
+        return NO_USER_NAMESPACES_HINT
+    return SETUP_HINT
 
 
 LAUNCHER_HINT = (
@@ -833,7 +877,8 @@ CAPABILITY_HINT = (
 )
 
 
-def _probe(sandbox: Bubblewrap, network: bool, hint: str = LAUNCHER_HINT) -> None:
+def _probe(sandbox: Bubblewrap, network: bool, hint: str | None = LAUNCHER_HINT) -> None:
+    """Run the start-up command; ``hint`` None chooses the hint from the failure."""
     with tempfile.TemporaryDirectory() as folder:
         probe = sandbox.command(
             ["sh", "-c", CAPABILITY_CHECK], Mounts(workspace=Path(folder), network=network)
@@ -852,11 +897,17 @@ def _probe(sandbox: Bubblewrap, network: bool, hint: str = LAUNCHER_HINT) -> Non
             raise SandboxError(f"bubblewrap could not be started: {error}") from error
     if finished.returncode != 0:
         detail = finished.stdout.strip().splitlines()
+        # Setuid bubblewrap sets up in a second process; when that fails, the
+        # first says it lost touch with it, before or after the real message.
+        named = [line for line in detail if not line.endswith(LOST_HELPER)]
+        detail = named or detail
         reason = detail[-1] if detail else f"exit {finished.returncode}"
         if finished.returncode == SCOPE_FAILED and reason.startswith("cannot keep the agent"):
             hint = LAUNCHER_HINT
         elif reason.startswith(LEFT_CAPABILITIES):
             hint = CAPABILITY_HINT
+        elif hint is None:
+            hint = setup_hint(reason)
         raise SandboxError(
             f"bubblewrap is installed but cannot set up a sandbox here ({reason}). {hint}"
         )
