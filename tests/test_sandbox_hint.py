@@ -4,14 +4,19 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from shutil import which
 from unittest import mock
+
+from test_gate_sandbox import needs_sandbox
 
 from tenx.sandbox import (
     APPARMOR_HINT,
     NO_USER_NAMESPACES_HINT,
     REFUSED_RIGHTS_HINT,
     SETUP_HINT,
+    Bubblewrap,
     SandboxError,
+    check,
     default_sandbox,
     setup_hint,
 )
@@ -124,6 +129,51 @@ class StartUpRefusalTest(unittest.TestCase):
                     self.refusal(message, switch),
                     f"bubblewrap is installed but cannot set up a sandbox here ({message}). {hint}",
                 )
+
+
+# Stands in for bubblewrap: the real one, started in a way that makes it
+# fail at one step of its set-up, with its own message.
+WRAPPER = """#!/bin/sh
+[ "$1" = --help ] && exec {bwrap} --help
+{start} "$@"
+"""
+
+
+@needs_sandbox
+class RealBubblewrapTest(unittest.TestCase):
+    """The start-up check with the real bubblewrap failing at a known step."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bwrap = which("bwrap")
+
+    def refusal(self, start: str) -> str:
+        wrapper = self.tmp / "bwrap"
+        wrapper.write_text(WRAPPER.format(bwrap=self.bwrap, start=start), encoding="utf-8")
+        wrapper.chmod(0o755)
+        with self.assertRaises(SandboxError) as refused:
+            check(Bubblewrap(str(wrapper)))
+        return str(refused.exception)
+
+    def test_a_folder_it_cannot_mount_is_named_and_apparmor_is_not(self):
+        missing = self.tmp / "var-tmp"
+        missing.symlink_to(self.tmp / "gone")
+        refusal = self.refusal(f"exec {self.bwrap} --ro-bind / / --tmpfs {missing}")
+        self.assertIn(f"(bwrap: Can't mount tmpfs on /newroot{missing}: No such file", refusal)
+        self.assertTrue(refusal.endswith(f". {SETUP_HINT}"))
+        self.assertNotIn("AppArmor", refusal)
+
+    def test_no_user_namespace_left_to_make_is_said_so(self):
+        # Started in a sandbox that may make no further user namespaces.
+        refusal = self.refusal(
+            f"exec {self.bwrap} --unshare-user --disable-userns --dev-bind / / "
+            f"{self.bwrap} --unshare-user"
+        )
+        self.assertIn("(bwrap: Creating new namespace failed", refusal)
+        self.assertTrue(refusal.endswith(f". {NO_USER_NAMESPACES_HINT}"))
+        self.assertNotIn("AppArmor", refusal)
 
 
 if __name__ == "__main__":
