@@ -821,6 +821,9 @@ NO_USER_NAMESPACES_HINT = (
     "Debian); allow them, or install bubblewrap setuid"
 )
 SETUP_HINT = "The message is bubblewrap's own and names the step that failed"
+# The end of what setuid bubblewrap's unprivileged half says when its
+# privileged half has already failed with a message of its own.
+LOST_HELPER = ("Can't read from privileged_op_socket", "Can't write to privileged_op_socket")
 # The start of each of bubblewrap's messages that a user namespace without
 # rights gives, and of those it gives when it cannot make one at all.
 REFUSED_RIGHTS = ("setting up uid map", "loopback:")
@@ -894,6 +897,10 @@ def _probe(sandbox: Bubblewrap, network: bool, hint: str | None = LAUNCHER_HINT)
             raise SandboxError(f"bubblewrap could not be started: {error}") from error
     if finished.returncode != 0:
         detail = finished.stdout.strip().splitlines()
+        # Setuid bubblewrap sets up in a second process; when that fails, the
+        # first says it lost touch with it, before or after the real message.
+        named = [line for line in detail if not line.endswith(LOST_HELPER)]
+        detail = named or detail
         reason = detail[-1] if detail else f"exit {finished.returncode}"
         if finished.returncode == SCOPE_FAILED and reason.startswith("cannot keep the agent"):
             hint = LAUNCHER_HINT

@@ -18,6 +18,7 @@ from tenx.sandbox import (
     SandboxError,
     check,
     default_sandbox,
+    disables_userns,
     setup_hint,
 )
 
@@ -130,6 +131,18 @@ class StartUpRefusalTest(unittest.TestCase):
                     f"bubblewrap is installed but cannot set up a sandbox here ({message}). {hint}",
                 )
 
+    def test_setuid_bubblewraps_second_line_is_passed_over(self):
+        lost = "bwrap: Can't read from privileged_op_socket"
+        for lines in ((MOUNT, lost), (lost, MOUNT)):
+            with self.subTest(lines=lines):
+                message = "\n".join(lines)
+                self.assertEqual(
+                    self.refusal(message, "1\n"),
+                    f"bubblewrap is installed but cannot set up a sandbox here ({MOUNT}). "
+                    f"{SETUP_HINT}",
+                )
+        self.assertIn(f"({lost}). {SETUP_HINT}", self.refusal(lost, "1\n"))
+
 
 # Stands in for bubblewrap: the real one, started in a way that makes it
 # fail at one step of its set-up, with its own message.
@@ -167,6 +180,8 @@ class RealBubblewrapTest(unittest.TestCase):
 
     def test_no_user_namespace_left_to_make_is_said_so(self):
         # Started in a sandbox that may make no further user namespaces.
+        if not disables_userns(self.bwrap):
+            self.skipTest("this bubblewrap cannot keep a sandbox from user namespaces")
         refusal = self.refusal(
             f"exec {self.bwrap} --unshare-user --disable-userns --dev-bind / / "
             f"{self.bwrap} --unshare-user"
