@@ -119,10 +119,15 @@ def ci_test_legs() -> list[tuple[str, str, str, str, str]]:
 
 def ci_test_legs_with_bwrap() -> list[tuple[str, str, str, str, str, str]]:
     """CI's test legs as (python, check, install, runner, machine, bwrap)."""
+    return [leg[:6] for leg in ci_test_legs_in_full()]
+
+
+def ci_test_legs_in_full() -> list[tuple[str, str, str, str, str, str, str]]:
+    """CI's test legs as (python, check, install, runner, machine, bwrap, var_tmp)."""
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     return re.findall(
         r'- python: "(3\.\d+)"\n\s+check: (.+)\n\s+install: (\S+)\n'
-        r"\s+runner: (\S+)\n\s+machine: (\S+)\n\s+bwrap: (\S+)\n",
+        r"\s+runner: (\S+)\n\s+machine: (\S+)\n\s+bwrap: (\S+)\n\s+var_tmp: (\S+)\n",
         workflow,
     )
 
@@ -174,6 +179,25 @@ class MachineLegTest(unittest.TestCase):
             workflow,
         )
         self.assertIn("TENX_REQUIRE_BWRAP: ${{ matrix.bwrap }}", workflow)
+
+    def test_one_leg_runs_the_whole_suite_with_var_tmp_a_link(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        legs = ci_test_legs_in_full()
+        self.assertEqual(len(legs), 4)
+        self.assertEqual(
+            [leg[1] for leg in legs if leg[6] != "folder"],
+            ["test on arm64"],
+        )
+        self.assertEqual({leg[6] for leg in legs}, {"folder", "link"})
+        step = re.search(
+            r"        if: matrix\.var_tmp == 'link'\n        run: \|\n((?:          .*\n)+)",
+            workflow,
+        )
+        self.assertIsNotNone(step)
+        lines = step.group(1).split("\n")
+        self.assertIn("          sudo ln -s /srv/var-tmp /var/tmp", lines)
+        self.assertLess(workflow.index(step.group(0)), workflow.index("run: make test-parallel"))
+        self.assertIn("TENX_REQUIRE_VAR_TMP: ${{ matrix.var_tmp }}", workflow)
 
 
 class DependencyFloorTest(unittest.TestCase):
