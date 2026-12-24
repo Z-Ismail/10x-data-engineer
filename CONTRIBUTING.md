@@ -18,7 +18,8 @@ times: on Python 3.12 with the newest versions the dependencies allow; on
 the oldest Python the package supports with each dependency in
 `pyproject.toml` at the oldest version it allows (`make install-oldest`,
 which uses uv); on a 64-bit Arm runner (`test on arm64`), where the
-sandbox's seccomp filter has its own system call numbers; and with
+sandbox's seccomp filter has its own system call numbers, with `/var/tmp`
+made a link to a folder outside `/tmp`, as it is on some computers; and with
 `/usr/bin/bwrap` made setuid (`test with setuid bubblewrap`), which makes
 no user namespace and cannot size the in-memory folders. A dependency
 added there needs a lower bound that works. Each run sets
@@ -27,7 +28,9 @@ added there needs a lower bound that works. Each run sets
 sandbox has no filter for that machine, since the filter's real-process
 tests skip on a machine without one; it sets `TENX_REQUIRE_BWRAP` to
 `plain` or `setuid` too, and the module fails if the bubblewrap found is
-not installed that way.
+not installed that way. Likewise `TENX_REQUIRE_VAR_TMP` (`folder` or
+`link`): `tests/test_var_tmp.py` fails unless `/var/tmp` is what the run
+says, and where it is a link, checks the sandbox on it.
 
 The sandbox tests need bubblewrap (`sudo apt install bubblewrap`) and are
 skipped without it, unless `TENX_REQUIRE_SANDBOX=1` is set, as CI does; then

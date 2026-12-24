@@ -6,6 +6,11 @@ Notable changes to this project.
 
 ### Changed
 
+- The tests now also run in CI with `/var/tmp` a link to a folder outside
+  `/tmp`, on the arm64 run: the case that refused every sandboxed run
+  until the sandbox resolved such links. Each test run names its
+  `/var/tmp`, and the suite fails if it is not what the run says.
+
 - With bubblewrap installed setuid (or older than 0.7.0), which cannot
   size the sandbox's in-memory folders, each of the home folder, `/tmp`,
   `/var/tmp` and `/dev/shm` could hold half the computer's memory. The
