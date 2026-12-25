@@ -13,7 +13,9 @@ memory, as a gate build can (``tenx.gate.limited``), and DuckDB is told a
 quarter of that and cannot be told more, so a rule that takes memory without
 end is refused rather than taking the computer's memory. What DuckDB writes
 to disk past its share is limited as in a gate build (``tenx.gate.spill_limit``)
-and cannot be raised either.
+and cannot be raised either. It can write only to its work folder: the
+sandbox's folders held in memory are read-only to it, since setuid
+bubblewrap cannot size them and no look watches the counting.
 
 The counts are made the way the gate makes them (``tenx.gate.expected_rows``):
 a row matched by two rules is charged to the first, and exact copies are
@@ -158,6 +160,9 @@ def count_kept(
         hidden=tuple(path for path in hidden if path.exists()),
         # The rules read only the raw files, so nothing they run can send them out.
         network=False,
+        # DuckDB writes only to the work folder, where its spill files go, so
+        # the in-memory folders (unsized under setuid bubblewrap) are read-only.
+        scratch=False,
     )
     try:
         # The interpreter as given, made absolute and tidied but not resolved:
