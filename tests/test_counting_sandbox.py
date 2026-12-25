@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import duckdb
 from test_gate_sandbox import Listener, needs_sandbox
 from test_spec import CONTRACT, ORDERS, VISITS
 
@@ -25,7 +26,7 @@ from tenx import counting
 from tenx.contract import ContractError
 from tenx.counting import count_kept
 from tenx.ports import KeptRows
-from tenx.sandbox import Bubblewrap, Unisolated, default_sandbox
+from tenx.sandbox import Bubblewrap, Mounts, Unisolated, default_sandbox
 
 GUARDS = (
     'con.execute("SET enable_external_access = false")\n',
@@ -108,6 +109,69 @@ def probe_network(test: unittest.TestCase, probes: Probes, sandbox, hidden=()) -
     finally:
         connections = listener.stop()
     return str(caught.exception).rpartition(": ")[2], connections
+
+
+# Stands in for the counting script: tries to write to each in-memory folder
+# the sandbox makes and reports what happened as a failed count.
+FOLDERS_PROBE = """
+import errno, json, os, sys
+job = json.loads(sys.stdin.read())
+found = []
+for folder in job["folders"]:
+    try:
+        with open(os.path.join(folder, "probe"), "wb") as out:
+            out.write(bytes(1024 * 1024))
+        found.append("written")
+    except OSError as error:
+        found.append(errno.errorcode[error.errno])
+print(json.dumps({"failed": "", "error": " ".join(found)}))
+sys.exit(1)
+"""
+
+
+def probe_folders(test: unittest.TestCase, probes: Probes, sandbox, hidden=()) -> list[str]:
+    """What the counting process got when it wrote to each of the sandbox's in-memory folders."""
+    folders = [str(path) for path in sandbox.memory_folders()]
+    run = counting._run
+
+    def with_folders(command, job, *rest):
+        return run(command, json.dumps({**json.loads(job), "folders": folders}), *rest)
+
+    with (
+        mock.patch.object(counting, "SCRIPT", FOLDERS_PROBE),
+        mock.patch.object(counting, "_run", with_folders),
+        test.assertRaises(ContractError) as caught,
+    ):
+        count_kept(CONTRACT, probes.raw, probes.work, sandbox, hidden)
+    found = str(caught.exception).rpartition(": ")[2].split()
+    test.assertEqual(len(found), len(folders))
+    return found
+
+
+class RecordingSandbox:
+    """Runs unisolated, keeping the mounts it was asked for."""
+
+    name, isolated = "recording", True
+
+    def __init__(self):
+        self.mounts: list[Mounts] = []
+
+    def command(self, command, mounts):
+        self.mounts.append(mounts)
+        return Unisolated().command(command, mounts)
+
+
+class MountsTest(unittest.TestCase):
+    def test_the_counting_has_no_network_and_no_writable_in_memory_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            probes = Probes(Path(folder))
+            sandbox = RecordingSandbox()
+            counts = count_kept(CONTRACT, probes.raw, probes.work, sandbox)
+        self.assertEqual(counts["stg_shop__orders"].kept, 3)
+        (mounts,) = sandbox.mounts
+        self.assertEqual(mounts.workspace, probes.work.resolve())
+        self.assertFalse(mounts.network)
+        self.assertFalse(mounts.scratch)
 
 
 class UnguardedWithoutSandboxTest(unittest.TestCase):
@@ -197,6 +261,37 @@ class UnguardedInSandboxTest(unittest.TestCase):
         found, connections = probe_network(self, self.probes, self.box, self.hidden)
         self.assertTrue(found.startswith("blocked"), found)
         self.assertEqual(connections, 0)
+
+    def test_the_in_memory_folders_cannot_be_written(self):
+        found = probe_folders(self, self.probes, self.box, self.hidden)
+        self.assertEqual(set(found), {"EROFS"})
+
+    def test_the_folders_are_written_when_the_counting_leaves_them_writable(self):
+        # The positive control: the same probe, the counting's mounts with scratch on.
+        def writable(**given):
+            return Mounts(**{**given, "scratch": True})
+
+        with mock.patch.object(counting, "Mounts", writable):
+            found = probe_folders(self, self.probes, self.box, self.hidden)
+        self.assertEqual(set(found), {"written"})
+
+    def test_parquet_and_json_raw_files_are_counted_without_writable_folders(self):
+        # DuckDB's readers for these, as for CSV, need nothing in memory to write to.
+        for kind in ("parquet", "json"):
+            with self.subTest(kind=kind):
+                raw = self.probes.raw.parent / f"raw-{kind}"
+                (raw / "shop").mkdir(parents=True)
+                for name in ("orders", "visits"):
+                    csv = self.probes.raw / "shop" / f"{name}.csv"
+                    duckdb.connect().execute(
+                        f"COPY (SELECT * FROM read_csv('{csv}', all_varchar=true, header=true)) "
+                        f"TO '{raw / 'shop' / name}.{kind}' (FORMAT {kind})"
+                    )
+                counts = count_kept(CONTRACT, raw, self.probes.work, self.box, self.hidden)
+                self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 1),), 3))
+                self.assertEqual(
+                    counts["stg_shop__visits"], KeptRows(5, (("repeat_visits", 2),), 3)
+                )
 
     def test_the_counts_are_the_same_in_the_sandbox_with_the_guards(self):
         counts = count_kept(CONTRACT, self.probes.raw, self.probes.work, self.box, self.hidden)

@@ -194,6 +194,9 @@ class Mounts:
     With ``network`` off, the command has no network but its own loopback
     and none of the system's sockets folder. With it on, the system's
     sockets are covered one by one, except those for name lookups.
+    With ``scratch`` off, the in-memory folders a command could otherwise
+    write to (the home folder, the scratch folders and /dev/shm) are
+    read-only, for a command that writes only to its workspace.
     """
 
     workspace: Path
@@ -202,6 +205,7 @@ class Mounts:
     hidden: tuple[Path, ...] = ()
     files: tuple[tuple[Path, Path], ...] = ()
     network: bool = True
+    scratch: bool = True
 
 
 class Sandbox(Protocol):
@@ -620,10 +624,12 @@ class Bubblewrap:
         # is mounted, so nothing can be written to it; /dev as well. A hidden
         # folder emptied again after a folder put back is made read-only by
         # the same step, which reaches the last folder mounted at a path.
-        read_only = [Path("/dev")]
+        read_only = [Path("/dev")] + ([] if mounts.scratch else [Path("/dev/shm")])
         for path in masks:
             if path in scratch:
                 arguments += [*self._sized(), "--tmpfs", str(path)]
+                if not mounts.scratch:
+                    read_only.append(path)
             else:
                 arguments += ["--tmpfs", str(path)]
                 read_only.append(path)
