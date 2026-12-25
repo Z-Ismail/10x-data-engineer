@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import duckdb
 from test_gate_sandbox import Listener, needs_sandbox
 from test_spec import CONTRACT, ORDERS, VISITS
 
@@ -273,6 +274,24 @@ class UnguardedInSandboxTest(unittest.TestCase):
         with mock.patch.object(counting, "Mounts", writable):
             found = probe_folders(self, self.probes, self.box, self.hidden)
         self.assertEqual(set(found), {"written"})
+
+    def test_parquet_and_json_raw_files_are_counted_without_writable_folders(self):
+        # DuckDB's readers for these, as for CSV, need nothing in memory to write to.
+        for kind in ("parquet", "json"):
+            with self.subTest(kind=kind):
+                raw = self.probes.raw.parent / f"raw-{kind}"
+                (raw / "shop").mkdir(parents=True)
+                for name in ("orders", "visits"):
+                    csv = self.probes.raw / "shop" / f"{name}.csv"
+                    duckdb.connect().execute(
+                        f"COPY (SELECT * FROM read_csv('{csv}', all_varchar=true, header=true)) "
+                        f"TO '{raw / 'shop' / name}.{kind}' (FORMAT {kind})"
+                    )
+                counts = count_kept(CONTRACT, raw, self.probes.work, self.box, self.hidden)
+                self.assertEqual(counts["stg_shop__orders"], KeptRows(4, (("test_mode", 1),), 3))
+                self.assertEqual(
+                    counts["stg_shop__visits"], KeptRows(5, (("repeat_visits", 2),), 3)
+                )
 
     def test_the_counts_are_the_same_in_the_sandbox_with_the_guards(self):
         counts = count_kept(CONTRACT, self.probes.raw, self.probes.work, self.box, self.hidden)
