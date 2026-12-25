@@ -6,6 +6,13 @@ Notable changes to this project.
 
 ### Changed
 
+- The counting of a spec's rules can no longer write to the sandbox's
+  in-memory folders (the home folder, `/tmp`, `/var/tmp` and `/dev/shm`),
+  which are now read-only to it; it writes only to its work folder. With
+  bubblewrap installed setuid, which cannot size those folders, each could
+  hold half the computer's memory, and nothing watched the counting as the
+  agents and the gate's builds are watched.
+
 - The tests now also run in CI with `/var/tmp` a link to a folder outside
   `/tmp`, on the arm64 run: the case that refused every sandboxed run
   until the sandbox resolved such links. Each test run names its

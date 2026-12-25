@@ -164,7 +164,12 @@ that before its settings are locked, so a large count writes part of its work
 to disk in the process's work folder and a rule that takes memory without end
 fails its count rather than the computer. What it writes to disk is capped as
 in a gate build, also before the lock, so a rule cannot raise it, and no file
-it writes can grow past what a gate build may write. The tests check that a rule which adds a
+it writes can grow past what a gate build may write. It can write nowhere but
+its work folder: the sandbox's home folder, `/tmp`, `/var/tmp` and `/dev/shm`,
+which are held in memory and counted by no process's limit, are read-only
+to it (DuckDB's spill files go to the work folder), so a count cannot fill
+them, even with a setuid bubblewrap, which cannot size them, and no
+half-second look watches the counting. The tests check that a rule which adds a
 statement of its own, reads a file outside the raw folder or writes into it
 is refused inside the counting process; that with those guards taken out,
 the sandbox alone shows the rule an empty file and keeps the raw folder
@@ -277,7 +282,8 @@ sandbox works as described here, with three differences, all tested in CI
 bubblewrap makes no user namespace, so the process limit is not set inside
 the sandbox and the half-second look is the only guard, as when run as
 root; the in-memory folders are held to their size by that look rather
-than by the kernel (above); and `--disable-userns` cannot be used, so on
+than by the kernel (above), and for the contract's counting, which has no
+such look, they are read-only; and `--disable-userns` cannot be used, so on
 machines without the seccomp filter a process in the sandbox could make a
 namespace of its own.
 
