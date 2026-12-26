@@ -16,6 +16,7 @@ from tenx.sandbox import (
     SETUP_HINT,
     Bubblewrap,
     SandboxError,
+    bwrap_reason,
     check,
     default_sandbox,
     disables_userns,
@@ -98,6 +99,55 @@ class SetupHintTest(unittest.TestCase):
         self.assertNotIn("AppArmor", SETUP_HINT)
 
 
+LOST = "bwrap: Can't read from privileged_op_socket"
+WRITE_LOST = "bwrap: Can't write to privileged_op_socket"
+
+
+class BwrapReasonTest(unittest.TestCase):
+    """The message a failed start-up gives, from bubblewrap's output however it came."""
+
+    def test_one_message_is_given_as_printed(self):
+        self.assertEqual(bwrap_reason(MOUNT + "\n", 1), MOUNT)
+        self.assertEqual(
+            bwrap_reason("cannot keep the agent from sockets\n", 3),
+            "cannot keep the agent from sockets",
+        )
+
+    def test_the_lost_helper_line_is_passed_over_before_or_after(self):
+        for output in (f"{MOUNT}\n{LOST}\n", f"{LOST}\n{MOUNT}\n", f"{WRITE_LOST}\n{MOUNT}"):
+            with self.subTest(output=output):
+                self.assertEqual(bwrap_reason(output, 1), MOUNT)
+
+    def test_pieces_of_two_messages_written_in_between(self):
+        # Each message is written as "bwrap: ", its text, its error and the
+        # line end; setuid bubblewrap's two halves write to the same pipe.
+        text = MOUNT.removeprefix("bwrap: ")
+        lost = LOST.removeprefix("bwrap: ")
+        for output in (
+            f"{MOUNT}\nbwrap: \n",
+            f"{MOUNT}\nbwrap:",
+            f"{MOUNT}bwrap: \n{lost}\n",
+            f"bwrap: bwrap: {text}\n{lost}\n",
+            f"bwrap: {lost}bwrap: \nbwrap: {text}\n",
+            f"bwrap: bwrap: {lost}\nbwrap: {text}\n",
+        ):
+            with self.subTest(output=output):
+                self.assertEqual(bwrap_reason(output, 1), MOUNT)
+
+    def test_with_nothing_else_the_lost_helper_or_the_exit_code(self):
+        self.assertEqual(bwrap_reason(f"{LOST}\n", 1), LOST)
+        self.assertEqual(bwrap_reason(f"bwrap: \n{LOST}\nbwrap:\n", 1), LOST)
+        for output in ("", "\n", "bwrap: \n", "bwrap:"):
+            with self.subTest(output=output):
+                self.assertEqual(bwrap_reason(output, 7), "exit 7")
+
+    def test_a_line_bubblewrap_did_not_print_is_kept_as_it_is(self):
+        self.assertEqual(
+            bwrap_reason("left capabilities 0000003fffffffff\n", 1),
+            "left capabilities 0000003fffffffff",
+        )
+
+
 class StartUpRefusalTest(unittest.TestCase):
     """Through default_sandbox, with a fake bubblewrap printing each message."""
 
@@ -142,6 +192,12 @@ class StartUpRefusalTest(unittest.TestCase):
                     f"{SETUP_HINT}",
                 )
         self.assertIn(f"({lost}). {SETUP_HINT}", self.refusal(lost, "1\n"))
+
+    def test_a_bare_prefix_after_the_message_is_passed_over(self):
+        self.assertEqual(
+            self.refusal(f"{MOUNT}\nbwrap: ", "1\n"),
+            f"bubblewrap is installed but cannot set up a sandbox here ({MOUNT}). {SETUP_HINT}",
+        )
 
 
 # Stands in for bubblewrap: the real one, started in a way that makes it

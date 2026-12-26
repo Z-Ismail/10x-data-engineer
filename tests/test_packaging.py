@@ -97,6 +97,48 @@ class PythonFloorTest(unittest.TestCase):
         self.assertEqual(target, "py" + self.floor().replace(".", ""))
 
 
+def classified_pythons() -> list[str]:
+    """The Python versions the package's classifiers name, such as 3.14."""
+    with open(ROOT / "pyproject.toml", "rb") as file:
+        classifiers = tomllib.load(file)["project"]["classifiers"]
+    prefix = "Programming Language :: Python :: "
+    return [
+        name.removeprefix(prefix)
+        for name in classifiers
+        if name.startswith(prefix) and re.fullmatch(r"3\.\d+", name.removeprefix(prefix))
+    ]
+
+
+def minor(version: str) -> int:
+    """The minor number of a Python version such as 3.14."""
+    major, number = version.split(".")
+    assert major == "3", version
+    return int(number)
+
+
+class PythonLegTest(unittest.TestCase):
+    """Each Python the package says it supports has one CI leg, which proves it runs on it."""
+
+    def test_the_classifiers_name_the_pythons_ci_tests(self):
+        legs = sorted(python for python, *_ in ci_test_legs())
+        self.assertEqual(sorted(classified_pythons()), legs)
+
+    def test_each_python_from_the_floor_has_one_leg(self):
+        legs = sorted((minor(python) for python, *_ in ci_test_legs()))
+        floor = minor(requires_python().removeprefix(">="))
+        self.assertEqual(legs, list(range(floor, floor + len(legs))))
+
+    def test_the_main_leg_runs_the_newest_python(self):
+        legs = ci_test_legs()
+        main = [python for python, check, *_ in legs if check == "test"]
+        self.assertEqual(main, [max((python for python, *_ in legs), key=minor)])
+
+    def test_each_leg_requires_its_python(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("python-version: ${{ matrix.python }}", workflow)
+        self.assertIn("TENX_REQUIRE_PYTHON: ${{ matrix.python }}", workflow)
+
+
 def dependencies() -> list[str]:
     """The package's own and its install extras' dependencies, as written."""
     with open(ROOT / "pyproject.toml", "rb") as file:
@@ -165,7 +207,7 @@ class MachineLegTest(unittest.TestCase):
             [leg for leg in legs if leg[5] != "plain"],
             [
                 (
-                    "3.12",
+                    "3.13",
                     "test with setuid bubblewrap",
                     "install",
                     "ubuntu-latest",
@@ -223,9 +265,10 @@ class DependencyFloorTest(unittest.TestCase):
         self.assertEqual(
             {(python, install, runner) for python, _check, install, runner, _machine in legs},
             {
-                ("3.12", "install", "ubuntu-latest"),
+                ("3.14", "install", "ubuntu-latest"),
                 (requires_python().removeprefix(">="), "install-oldest", "ubuntu-latest"),
                 ("3.12", "install", "ubuntu-24.04-arm"),
+                ("3.13", "install", "ubuntu-latest"),
             },
         )
         self.assertIn("run: make ${{ matrix.install }}", workflow)

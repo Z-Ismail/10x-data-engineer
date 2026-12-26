@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import site
 import stat
 import subprocess
@@ -834,6 +835,35 @@ LOST_HELPER = ("Can't read from privileged_op_socket", "Can't write to privilege
 # rights gives, and of those it gives when it cannot make one at all.
 REFUSED_RIGHTS = ("setting up uid map", "loopback:")
 NO_USER_NAMESPACES = ("No permissions to creat", "Creating new namespace failed")
+# bubblewrap's prefix, wherever a write of one of its messages left it.
+BWRAP_PREFIX = re.compile(r"bwrap:(?: |$)")
+
+
+def bwrap_reason(output: str, code: int) -> str:
+    """The line of a failed start-up's ``output`` that says why it failed.
+
+    bubblewrap writes each message in several pieces ("bwrap: ", the
+    message, its error, the line end), and setuid bubblewrap fails in two
+    processes writing to the same pipe, so their pieces can interleave: a
+    line may hold only the prefix, end with the other's prefix, or start
+    with two. Each line is read without those prefixes and without what the
+    unprivileged half says when it loses its privileged half; the last line
+    left with a message is given, prefixed once. Only when no line says
+    anything else is the lost-helper line given, and with no output at all,
+    the exit code.
+    """
+    found = []
+    for line in output.splitlines():
+        text = line
+        for lost in LOST_HELPER:
+            text = text.replace(lost, "")
+        words = BWRAP_PREFIX.sub("", text).strip()
+        if words:
+            found.append(f"bwrap: {words}" if BWRAP_PREFIX.search(line) else line.strip())
+    if found:
+        return found[-1]
+    rest = [line.strip() for line in output.splitlines() if BWRAP_PREFIX.sub("", line).strip()]
+    return rest[-1] if rest else f"exit {code}"
 
 
 def setup_hint(reason: str, restriction: Path | None = None) -> str:
@@ -902,12 +932,7 @@ def _probe(sandbox: Bubblewrap, network: bool, hint: str | None = LAUNCHER_HINT)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise SandboxError(f"bubblewrap could not be started: {error}") from error
     if finished.returncode != 0:
-        detail = finished.stdout.strip().splitlines()
-        # Setuid bubblewrap sets up in a second process; when that fails, the
-        # first says it lost touch with it, before or after the real message.
-        named = [line for line in detail if not line.endswith(LOST_HELPER)]
-        detail = named or detail
-        reason = detail[-1] if detail else f"exit {finished.returncode}"
+        reason = bwrap_reason(finished.stdout, finished.returncode)
         if finished.returncode == SCOPE_FAILED and reason.startswith("cannot keep the agent"):
             hint = LAUNCHER_HINT
         elif reason.startswith(LEFT_CAPABILITIES):

@@ -130,7 +130,8 @@ Requirements: Python 3.11 or later;
 [Claude Code](https://code.claude.com/docs) installed and signed in for the
 agents; and on Linux, bubblewrap (`sudo apt install bubblewrap` on Debian
 and Ubuntu, `sudo dnf install bubblewrap` on Fedora) for the sandbox. The
-tests run on 64-bit Intel and AMD (x86_64) and 64-bit Arm (aarch64) Linux.
+tests run on 64-bit Intel and AMD (x86_64) and 64-bit Arm (aarch64) Linux,
+on Python 3.11, 3.12, 3.13 and 3.14 (the default on Ubuntu 26.04).
 
 ```
 make install    # the package, DuckDB (2.0 or later), dbt and LangGraph
