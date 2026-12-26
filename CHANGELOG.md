@@ -6,6 +6,11 @@ Notable changes to this project.
 
 ### Changed
 
+- The tests now run in CI on every Python the package supports, one run
+  each: 3.14 (the default `python3` on Ubuntu 26.04), 3.13, 3.12 and
+  3.11; before, only 3.11 and 3.12. Each run checks it is on the Python it
+  names, and the package's classifiers name the same versions.
+
 - The counting of a spec's rules can no longer write to the sandbox's
   in-memory folders (the home folder, `/tmp`, `/var/tmp` and `/dev/shm`),
   which are now read-only to it; it writes only to its work folder. With
