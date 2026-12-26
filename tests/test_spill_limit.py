@@ -87,10 +87,18 @@ class SpillLimitTest(unittest.TestCase):
             self.assertEqual(spill_limit(4 * GIB, Path(".")), 0)
 
     def test_the_free_space_is_read_from_the_folder_given(self):
+        # Other tests write to the same disk meanwhile, so the free space is
+        # read before and after the limit, until the two agree.
         with tempfile.TemporaryDirectory() as folder:
-            free = shutil.disk_usage(folder).free
-            self.assertLessEqual(spill_limit(10**15, Path(folder)), free // 4)
-            self.assertGreater(spill_limit(10**15, Path(folder)), (free // 4) * 9 // 10)
+            for _ in range(20):
+                before = shutil.disk_usage(folder).free
+                limit = spill_limit(10**15, Path(folder))
+                if shutil.disk_usage(folder).free == before:
+                    break
+            else:
+                self.fail("the disk's free space changed on every one of 20 reads")
+            self.assertLessEqual(limit, before // 4)
+            self.assertGreater(limit, (before // 4) * 9 // 10)
 
 
 class BuildCase(unittest.TestCase):

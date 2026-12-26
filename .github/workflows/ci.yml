@@ -14,13 +14,14 @@ concurrency:
 
 jobs:
   test:
-    # The whole suite on the main Python with the newest dependencies; on
+    # The whole suite on the newest Python with the newest dependencies; on
     # the oldest Python the package supports (requires-python) with the
     # oldest version of each dependency that pyproject.toml allows; on
     # 64-bit Arm, where the sandbox's filter has its own call numbers, with
     # /var/tmp a link to a folder elsewhere, as on some computers; and with
-    # bubblewrap installed setuid, as some distributions install it. The
-    # main one keeps the check's name. Each leg names its machine, its
+    # bubblewrap installed setuid, as some distributions install it. Each
+    # Python the package says it supports has one leg. The main one keeps
+    # the check's name. Each leg names its Python, its machine, its
     # bubblewrap and its /var/tmp, and the suite fails if any is not what it
     # says.
     name: ${{ matrix.check }}
@@ -28,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - python: "3.12"
+          - python: "3.14"
             check: test
             install: install
             runner: ubuntu-latest
@@ -49,7 +50,7 @@ jobs:
             machine: aarch64
             bwrap: plain
             var_tmp: link
-          - python: "3.12"
+          - python: "3.13"
             check: test with setuid bubblewrap
             install: install
             runner: ubuntu-latest
@@ -97,6 +98,7 @@ jobs:
         # GitHub's runners, to stay well inside the job's time limit.
         env:
           TENX_REQUIRE_SANDBOX: "1"
+          TENX_REQUIRE_PYTHON: ${{ matrix.python }}
           TENX_REQUIRE_MACHINE: ${{ matrix.machine }}
           TENX_REQUIRE_BWRAP: ${{ matrix.bwrap }}
           TENX_REQUIRE_VAR_TMP: ${{ matrix.var_tmp }}
