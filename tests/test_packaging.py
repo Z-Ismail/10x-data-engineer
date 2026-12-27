@@ -297,6 +297,30 @@ class DependencyFloorTest(unittest.TestCase):
         self.assertRegex(recipe, r"uv pip install .*--resolution lowest-direct")
         self.assertIn('-e ".[pipeline,graph]"', recipe)
 
+    def test_the_oldest_versions_install_on_every_other_python_in_ci(self):
+        # The oldest leg tests the floors on the oldest Python; a step before
+        # its tests installs them on each other Python the package supports
+        # and runs the tests of the code that uses Pydantic and LangGraph.
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        step = re.search(
+            r"- name: Install the oldest versions on the other Pythons\n(?:\s+#.*\n)*"
+            r"\s+if: matrix.install == 'install-oldest'\n\s+run: \|\n((?:\s{10}.*\n)+)",
+            workflow,
+        )
+        self.assertIsNotNone(step)
+        script = step.group(1)
+        listed = re.search(r"for python in ([0-9. ]+); do", script)
+        self.assertIsNotNone(listed)
+        floor = requires_python().removeprefix(">=")
+        others = sorted(set(classified_pythons()) - {floor}, key=version_key)
+        self.assertEqual(listed.group(1).split(), others)
+        self.assertRegex(script, r"uv pip install .*\\\n\s+--resolution lowest-direct")
+        self.assertIn('-e ".[pipeline,graph]"', script)
+        self.assertIn('PYTHONPATH=tests "$venv/bin/python" -m unittest', script)
+        for module in ("test_domain", "test_graph_state", "test_graph_checkpoints"):
+            self.assertIn(f" {module} ", script)
+        self.assertLess(workflow.index(step.group(0)), workflow.index("run: make test-parallel"))
+
     def supported_and_next(self) -> list[str]:
         # Every Python the classifiers name, and the one after the newest,
         # which the package does not refuse either.
