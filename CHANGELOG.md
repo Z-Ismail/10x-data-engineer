@@ -6,6 +6,14 @@ Notable changes to this project.
 
 ### Changed
 
+- The oldest versions of the dependencies that the package allows can now
+  be installed on every Python it supports. Pydantic 2.7, the floor
+  before, has no wheels for Python 3.13 or 3.14 and cannot be built there;
+  the floor is now the oldest release with wheels for each Python (2.7
+  below 3.13, 2.8 on 3.13, 2.12 from 3.14). CI installs the oldest
+  versions on 3.12, 3.13 and 3.14 as well as 3.11, and runs the tests of
+  the code that uses Pydantic and LangGraph with them.
+
 - The tests now run in CI on every Python the package supports, one run
   each: 3.14 (the default `python3` on Ubuntu 26.04), 3.13, 3.12 and
   3.11; before, only 3.11 and 3.12. Each run checks it is on the Python it
