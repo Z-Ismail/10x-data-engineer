@@ -154,6 +154,24 @@ def floor_of(requirement: str) -> tuple[str, str | None]:
     return name, found.group(1) if found else None
 
 
+def floors_on(python: str) -> dict[str, list[str | None]]:
+    """Each dependency's floors on one Python (X.Y), from the requirements that apply there."""
+    from packaging.requirements import Requirement
+
+    environment = {"python_version": python, "python_full_version": f"{python}.0"}
+    floors: dict[str, list[str | None]] = {}
+    for requirement in dependencies():
+        marker = Requirement(requirement).marker
+        if marker is None or marker.evaluate(environment):
+            name, floor = floor_of(requirement)
+            floors.setdefault(name, []).append(floor)
+    return floors
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
 def ci_test_legs() -> list[tuple[str, str, str, str, str]]:
     """CI's test legs as (python, check, install, runner, machine), as the workflow names them."""
     return [leg[:5] for leg in ci_test_legs_with_bwrap()]
@@ -279,8 +297,73 @@ class DependencyFloorTest(unittest.TestCase):
         self.assertRegex(recipe, r"uv pip install .*--resolution lowest-direct")
         self.assertIn('-e ".[pipeline,graph]"', recipe)
 
+    def test_the_oldest_versions_install_on_every_other_python_in_ci(self):
+        # The oldest leg tests the floors on the oldest Python; a step before
+        # its tests installs them on each other Python the package supports
+        # and runs the tests of the code that uses Pydantic and LangGraph.
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        step = re.search(
+            r"- name: Install the oldest versions on the other Pythons\n(?:\s+#.*\n)*"
+            r"\s+if: matrix.install == 'install-oldest'\n\s+run: \|\n((?:\s{10}.*\n)+)",
+            workflow,
+        )
+        self.assertIsNotNone(step)
+        script = step.group(1)
+        listed = re.search(r"for python in ([0-9. ]+); do", script)
+        self.assertIsNotNone(listed)
+        floor = requires_python().removeprefix(">=")
+        others = sorted(set(classified_pythons()) - {floor}, key=version_key)
+        self.assertEqual(listed.group(1).split(), others)
+        self.assertRegex(script, r"uv pip install .*\\\n\s+--resolution lowest-direct")
+        self.assertIn('-e ".[pipeline,graph]"', script)
+        self.assertIn('PYTHONPATH=tests "$venv/bin/python" -m unittest', script)
+        for module in ("test_domain", "test_graph_state", "test_graph_checkpoints"):
+            self.assertIn(f" {module} ", script)
+        self.assertLess(workflow.index(step.group(0)), workflow.index("run: make test-parallel"))
+
+    def supported_and_next(self) -> list[str]:
+        # Every Python the classifiers name, and the one after the newest,
+        # which the package does not refuse either.
+        pythons = sorted(classified_pythons(), key=version_key)
+        major, newest = version_key(pythons[-1])
+        return [*pythons, f"{major}.{newest + 1}"]
+
+    def test_each_dependency_has_one_floor_on_every_python(self):
+        # Floors that change with Python are written as one requirement per
+        # range of Pythons: on each Python exactly one of them applies.
+        names = None
+        for python in self.supported_and_next():
+            with self.subTest(python):
+                floors = floors_on(python)
+                for name, found in floors.items():
+                    self.assertEqual(len(found), 1, (name, found))
+                    self.assertIsNotNone(found[0], name)
+                names = names or set(floors)
+                self.assertEqual(set(floors), names)
+
+    def test_pydantic_floor_is_its_first_release_with_wheels_for_each_python(self):
+        # pydantic-core has no wheels for 3.13 before Pydantic 2.8 or for
+        # 3.14 before 2.12, and older ones cannot be built for them, so a
+        # lower floor there could not be installed and tested.
+        expected = {"3.11": "2.7", "3.12": "2.7", "3.13": "2.8", "3.14": "2.12"}
+        for python in self.supported_and_next():
+            with self.subTest(python):
+                floor = floors_on(python)["pydantic"][0]
+                self.assertEqual(floor, expected.get(python, expected["3.14"]))
+
+    def test_no_floor_falls_as_python_rises(self):
+        pythons = self.supported_and_next()
+        for name in floors_on(pythons[0]):
+            found = [floors_on(python)[name][0] for python in pythons]
+            with self.subTest(name):
+                self.assertEqual(found, sorted(found, key=version_key))
+
     def test_floors_are_read_as_written(self):
         self.assertEqual(floor_of("duckdb>=2.0"), ("duckdb", "2.0"))
+        self.assertEqual(floor_of("pydantic<3; python_version >= '3.14'"), ("pydantic", None))
+        self.assertEqual(
+            floor_of("pydantic>=2.12,<3; python_version >= '3.14'"), ("pydantic", "2.12")
+        )
         self.assertEqual(floor_of("dbt-core~=1.12"), ("dbt-core", "1.12"))
         self.assertEqual(floor_of("langgraph>=1.2.18,<1.3"), ("langgraph", "1.2.18"))
         self.assertEqual(floor_of("pydantic<3"), ("pydantic", None))

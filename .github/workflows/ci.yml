@@ -66,6 +66,21 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install
         run: make ${{ matrix.install }}
+      - name: Install the oldest versions on the other Pythons
+        # The oldest versions pyproject.toml allows must install on every
+        # Python the package supports, not only this leg's; there they run
+        # the tests of the code that uses Pydantic and LangGraph. uv fetches
+        # each Python.
+        if: matrix.install == 'install-oldest'
+        run: |
+          for python in 3.12 3.13 3.14; do
+            venv="$RUNNER_TEMP/oldest-$python"
+            python -m uv venv --python "$python" "$venv"
+            python -m uv pip install --python "$venv/bin/python" \
+              --resolution lowest-direct -e ".[pipeline,graph]"
+            PYTHONPATH=tests "$venv/bin/python" -m unittest test_domain test_graph_state \
+              test_graph_checkpoints test_graph_build
+          done
       - name: Install bubblewrap
         # Ubuntu 24.04 lets a program set up a sandbox only if an AppArmor
         # profile allows it to create user namespaces; bubblewrap has none.
