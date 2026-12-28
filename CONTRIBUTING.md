@@ -40,6 +40,10 @@ not installed that way. Likewise `TENX_REQUIRE_VAR_TMP` (`folder` or
 says, and where it is a link, checks the sandbox on it. And
 `TENX_REQUIRE_PYTHON` (`3.14`, say): the module fails if the tests run on
 another Python. A newly supported Python gets a classifier and a run.
+Free-threaded builds (`python3.14t`) are not supported, since DuckDB and
+dbt publish no releases for them; `make install` and `make
+install-oldest` refuse one (`make python-check`). They can be supported
+once those releases exist, with a run of their own.
 
 The sandbox tests need bubblewrap (`sudo apt install bubblewrap`) and are
 skipped without it, unless `TENX_REQUIRE_SANDBOX=1` is set, as CI does; then

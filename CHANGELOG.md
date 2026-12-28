@@ -6,6 +6,13 @@ Notable changes to this project.
 
 ### Changed
 
+- `make install` and `make install-oldest` refuse a free-threaded build
+  of Python (`python3.14t`) before installing anything, and say why.
+  DuckDB and dbt publish no releases for it: pip compiled DuckDB from
+  source for many minutes and then failed to build dbt's parser, and uv
+  failed at once on that parser's metadata. The README now says
+  free-threaded builds are not supported.
+
 - The oldest versions of the dependencies that the package allows can now
   be installed on every Python it supports. Pydantic 2.7, the floor
   before, has no wheels for Python 3.13 or 3.14 and cannot be built there;
