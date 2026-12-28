@@ -91,6 +91,19 @@ class PythonFloorTest(unittest.TestCase):
                 self.assertIn(f"Python {self.floor()} or later", text)
                 self.assertEqual(len(re.findall(r"Python 3\.\d+ or later", text)), 1)
 
+    def test_the_readme_and_contributing_guide_say_free_threaded_builds_are_refused(self):
+        for name in ("README.md", "CONTRIBUTING.md"):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            with self.subTest(name):
+                self.assertIn("Free-threaded builds", text)
+                self.assertIn("`python3.14t`) are not supported", text)
+                self.assertIn(
+                    "`make install` and `make install-oldest` refuse one"
+                    if name == "CONTRIBUTING.md"
+                    else "`make install` refuses one",
+                    text,
+                )
+
     def test_ruff_reads_the_code_as_the_floor_runs_it(self):
         with open(ROOT / "pyproject.toml", "rb") as file:
             target = tomllib.load(file)["tool"]["ruff"]["target-version"]
@@ -291,7 +304,7 @@ class DependencyFloorTest(unittest.TestCase):
         )
         self.assertIn("run: make ${{ matrix.install }}", workflow)
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-        target = re.search(r"^install-oldest:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+        target = re.search(r"^install-oldest:.*\n((?:\t.*\n)+)", makefile, re.MULTILINE)
         self.assertIsNotNone(target)
         recipe = target.group(1).replace("\\\n", " ")
         self.assertRegex(recipe, r"uv pip install .*--resolution lowest-direct")

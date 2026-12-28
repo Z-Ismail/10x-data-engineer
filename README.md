@@ -132,6 +132,10 @@ agents; and on Linux, bubblewrap (`sudo apt install bubblewrap` on Debian
 and Ubuntu, `sudo dnf install bubblewrap` on Fedora) for the sandbox. The
 tests run on 64-bit Intel and AMD (x86_64) and 64-bit Arm (aarch64) Linux,
 on Python 3.11, 3.12, 3.13 and 3.14 (the default on Ubuntu 26.04).
+Free-threaded builds of Python (`python3.14t`) are not supported: DuckDB
+and dbt publish no releases for them, so `pip install` would compile
+DuckDB for many minutes and then fail to build dbt's parser, and `make
+install` refuses one before installing anything.
 
 ```
 make install    # the package, DuckDB (2.0 or later), dbt and LangGraph
