@@ -1,13 +1,22 @@
 PYTHON ?= python3
 
-.PHONY: install install-oldest test test-parallel lint demo-data profile overlap engineer engineer-alone engineer-scouts engineer-graph engineer-brief engineer-architect engineer-reviewer diagnose equivalence compare parity repairs compare-architect review-rates diagnosis-rates fix-rates clean
+.PHONY: python-check install install-oldest test test-parallel lint demo-data profile overlap engineer engineer-alone engineer-scouts engineer-graph engineer-brief engineer-architect engineer-reviewer diagnose equivalence compare parity repairs compare-architect review-rates diagnosis-rates fix-rates clean
 
-install:
+# Free-threaded builds of Python (python3.14t) are refused before anything
+# is installed: DuckDB and dbt publish no releases for them, so pip would
+# compile DuckDB for many minutes and then fail to build dbt's parser.
+python-check:
+	@$(PYTHON) -c 'import sys, sysconfig; sysconfig.get_config_var("Py_GIL_DISABLED") and sys.exit( \
+		f"{sys.executable} is a free-threaded build of Python, which tenx does not support: " \
+		"DuckDB and dbt publish no releases for it. Use a standard build, for example " \
+		"make install PYTHON=python3.14")'
+
+install: python-check
 	$(PYTHON) -m pip install -e ".[pipeline,graph]"
 
 # The same, with each dependency named in pyproject.toml at the oldest
 # version it allows (the rest at their newest), as CI tests it.
-install-oldest:
+install-oldest: python-check
 	$(PYTHON) -m pip install "uv==0.11.32"
 	$(PYTHON) -m uv pip install --python $(PYTHON) --resolution lowest-direct \
 		-e ".[pipeline,graph]"
