@@ -304,7 +304,7 @@ class DependencyFloorTest(unittest.TestCase):
         )
         self.assertIn("run: make ${{ matrix.install }}", workflow)
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-        target = re.search(r"^install-oldest:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+        target = re.search(r"^install-oldest:.*\n((?:\t.*\n)+)", makefile, re.MULTILINE)
         self.assertIsNotNone(target)
         recipe = target.group(1).replace("\\\n", " ")
         self.assertRegex(recipe, r"uv pip install .*--resolution lowest-direct")
